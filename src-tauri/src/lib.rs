@@ -5,7 +5,6 @@ use serde::Serialize;
 use std::time::Duration;
 
 const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
-const KEYCHAIN_SERVICE: &str = "com.teachmeeverything.desktop";
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
@@ -314,36 +313,118 @@ async fn fetch_page(url: String) -> Result<FetchedPage, String> {
     Ok(FetchedPage { url, title, text })
 }
 
-// ─── Keychain-backed secrets ───────────────────────────────────────────────
-// Impl functions are plain so they are testable without a running app; the
-// #[tauri::command] wrappers below are the IPC surface.
+// ─── Encrypted secrets vault ───────────────────────────────────────────────
+// NOT the OS keychain: classic Keychain ACL checks route through the security
+// agent and can prompt or hang (observed in production: settings froze).
+// Instead: a JSON map encrypted with XChaCha20-Poly1305 plus a separate
+// random key file, both mode 0600, in the app data dir. No daemon, no ACL,
+// nothing that can ever prompt. Threat model stated honestly: prevents
+// plaintext secrets on disk; an attacker with your user-level file access is
+// out of scope (they can read any app config anyway). Later release builds
+// may re-offer the Data-Protection Keychain behind a Developer ID identity.
 
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use rand::RngCore;
+use std::path::{Path, PathBuf};
+
+type VaultMap = serde_json::Map<String, serde_json::Value>;
+
+pub fn default_vault_dir() -> Result<PathBuf, String> {
+    if let Ok(d) = std::env::var("TME_VAULT_DIR") {
+        return Ok(d.into());
+    }
+    let home = std::env::var("HOME").map_err(|_| "cannot locate vault dir (no HOME)".to_string())?;
+    Ok(Path::new(&home).join("Library/Application Support/com.teachmeeverything.desktop/secrets"))
+}
+
+fn load_map(dir: &Path) -> Result<VaultMap, String> {
+    let vf = dir.join("vault.json.enc");
+    if !vf.exists() {
+        return Ok(VaultMap::new());
+    }
+    let key = std::fs::read(dir.join("vault.key")).map_err(|e| e.to_string())?;
+    if key.len() != 32 {
+        return Err("vault key has wrong length".into());
+    }
+    let blob = std::fs::read(&vf).map_err(|e| e.to_string())?;
+    if blob.len() < 25 {
+        return Err("vault file truncated".into());
+    }
+    let (nonce, ct) = blob.split_at(24);
+    let pt = XChaCha20Poly1305::new_from_slice(&key)
+        .map_err(|e| e.to_string())?
+        .decrypt(XNonce::from_slice(nonce), ct.as_ref())
+        .map_err(|_| "vault failed to decrypt (key file corrupted or replaced)".to_string())?;
+    let v: serde_json::Value = serde_json::from_slice(&pt).map_err(|e| e.to_string())?;
+    v.as_object().cloned().ok_or_else(|| "vault contents are not an object".into())
+}
+
+fn save_map(dir: &Path, map: &VaultMap) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let kf = dir.join("vault.key");
+    if !kf.exists() {
+        let mut key = vec![0u8; 32];
+        rand::thread_rng().fill_bytes(&mut key);
+        std::fs::write(&kf, &key).map_err(|e| e.to_string())?;
+    }
+    let key = std::fs::read(&kf).map_err(|e| e.to_string())?;
+    let pt = serde_json::to_vec(map).map_err(|e| e.to_string())?;
+    let mut nonce = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    let ct = XChaCha20Poly1305::new_from_slice(&key)
+        .map_err(|e| e.to_string())?
+        .encrypt(XNonce::from_slice(&nonce), pt.as_ref())
+        .map_err(|_| "vault encryption failed".to_string())?;
+    let mut blob = nonce.to_vec();
+    blob.extend_from_slice(&ct);
+    let vf = dir.join("vault.json.enc");
+    std::fs::write(&vf, blob).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&kf, std::fs::Permissions::from_mode(0o600)).ok();
+        std::fs::set_permissions(&vf, std::fs::Permissions::from_mode(0o600)).ok();
+    }
+    Ok(())
+}
+
+pub fn vault_set(dir: &Path, key: &str, value: &str) -> Result<(), String> {
+    let mut m = load_map(dir)?;
+    m.insert(key.into(), value.into());
+    save_map(dir, &m)
+}
+
+pub fn vault_get(dir: &Path, key: &str) -> Result<Option<String>, String> {
+    Ok(load_map(dir)?
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(String::from))
+}
+
+pub fn vault_del(dir: &Path, key: &str) -> Result<(), String> {
+    let mut m = load_map(dir)?;
+    if m.remove(key).is_some() {
+        save_map(dir, &m)?;
+    }
+    Ok(())
+}
+
+// Plain wrappers so the self-test works without a running app.
 pub fn sec_set(key: &str, value: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, key).map_err(|e| e.to_string())?;
-    entry.set_password(value).map_err(|e| e.to_string())
+    vault_set(&default_vault_dir()?, key, value)
 }
-
 pub fn sec_get(key: &str) -> Result<Option<String>, String> {
-    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, key).map_err(|e| e.to_string())?;
-    match entry.get_password() {
-        Ok(v) => Ok(Some(v)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
+    vault_get(&default_vault_dir()?, key)
 }
-
 pub fn sec_del(key: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, key).map_err(|e| e.to_string())?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
+    vault_del(&default_vault_dir()?, key)
 }
 
 /// CLI self-test (`--secrets-selftest`, stage via TME_SELFTEST env).
 /// Run `create` with one build and `verify` with the next rebuild to prove
-/// the signing identity (and therefore the Keychain ACL) is stable across
-/// builds — a broken identity shows up as a hang/prompt or NoEntry here.
+/// the vault is identity-independent — a rebuild can never re-lock it, which
+/// is exactly what the old Keychain ACL could (and did) do.
 pub fn secrets_selftest() -> i32 {
     let stage = std::env::var("TME_SELFTEST").unwrap_or_else(|_| "roundtrip".into());
     let key = "selftest.crossbuild";
@@ -368,7 +449,7 @@ pub fn secrets_selftest() -> i32 {
                     Err(format!("unexpected value {v}"))
                 }
             }
-            Ok(None) => Err("NoEntry — ACL/identity broke across builds".into()),
+            Ok(None) => Err("vault entry missing — data dir wiped or key/vault file lost".into()),
             Err(e) => Err(e),
         },
         _ => {
@@ -393,25 +474,33 @@ pub fn secrets_selftest() -> i32 {
     }
 }
 
+// Vault file I/O stays on the blocking pool (slow-disk insurance) and the
+// directory comes from Tauri's own path resolver so it tracks the bundle id.
+fn app_vault_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("secrets"))
+}
+
 #[tauri::command]
-async fn secret_set(key: String, value: String) -> Result<(), String> {
-    // NEVER on the main thread: a keychain ACL check can block on the security
-    // agent, and a blocked main thread = frozen UI.
-    tauri::async_runtime::spawn_blocking(move || sec_set(&key, &value))
+async fn secret_set(app: tauri::AppHandle, key: String, value: String) -> Result<(), String> {
+    let dir = app_vault_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || vault_set(&dir, &key, &value))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn secret_get(key: String) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || sec_get(&key))
+async fn secret_get(app: tauri::AppHandle, key: String) -> Result<Option<String>, String> {
+    let dir = app_vault_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || vault_get(&dir, &key))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn secret_del(key: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || sec_del(&key))
+async fn secret_del(app: tauri::AppHandle, key: String) -> Result<(), String> {
+    let dir = app_vault_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || vault_del(&dir, &key))
         .await
         .map_err(|e| e.to_string())?
 }

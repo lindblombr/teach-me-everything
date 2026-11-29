@@ -85,17 +85,23 @@ the transcript alone.
 | Platform | Driver | Backing store |
 |---|---|---|
 | Browser dev | `LocalSecretStore` | localStorage ⚠ dev only |
-| **Desktop (Tauri) — shipped** | `tauriSecretStore` → `secret_get/set/del` commands | **macOS Keychain / Windows Credential Manager / freedesktop Secret Service** (keyring crate, service `com.teachmeeverything.desktop`) |
+| **Desktop (Tauri) — shipped** | `tauriSecretStore` → `secret_get/set/del` commands | **Encrypted vault file**: JSON map sealed with XChaCha20-Poly1305 + separate random key file, both mode `0600`, under app data (`…/com.teachmeeverything.desktop/secrets/`) |
 | iOS / macOS (Expo) | `expo-secure-store` | **iOS Keychain / macOS Keychain** |
 | Android (Expo) | `expo-secure-store` | Keystore (EncryptedSharedPreferences) |
 
-macOS note: dev builds are signed with a stable self-signed identity
+macOS signing note: dev builds still codesign with a stable self-signed identity
 (`scripts/create-dev-identity.sh`, run once per machine; `npm run desktop:build` uses it via
-`APPLE_SIGNING_IDENTITY`). The Keychain ACL binds to the signing **certificate**, so rebuilds
-no longer trigger "wants to use your confidential information" prompts or freezes — verified
-by `npm run secrets:selftest` (create with one build, verify with a genuinely different
-rebuild). Unsigned/ad-hoc builds WILL prompt after each rebuild; always build via
-`npm run desktop:build`. A Developer ID–signed release prompts only on first use.
+`APPLE_SIGNING_IDENTITY`) — kept for Gatekeeper familiarity and future Data-Protection
+Keychain adoption. **Secrets no longer depend on signing at all.** The classic Keychain
+route was abandoned because its ACL checks dispatch through `securityagent` and can
+prompt or hang — observed as a frozen settings modal that no amount of thread-pooling
+or identity stability fully cured. A plain encrypted file read cannot hang: no daemon,
+no ACL, nothing to approve. Regression probe: `npm run secrets:selftest`
+(`tme-desktop --secrets-selftest`, stages via `TME_SELFTEST=create|verify`).
+Threat model, stated honestly: prevents plaintext secrets on disk and world-readable
+files; an attacker with your user-level file access is out of scope. At 1.0, re-offer
+Data-Protection Keychain (`kSecUseDataProtectionKeychain`, no agent round-trip) behind
+a Developer ID identity.
 
 Same for sessions: `SessionStore` → expo-sqlite / Tauri SQL plugin.
 

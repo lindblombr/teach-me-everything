@@ -2,10 +2,8 @@
 //
 // The ACTIVE driver is swappable per platform via setSecretStore():
 //   Browser build (dev):  LocalSecretStore (localStorage) — loud UI warning.
-//   Tauri desktop:        src/app/tauri.ts TauriSecretStore → macOS Keychain /
-//                         Windows Credential Manager / freedesktop Secret
-//                         Service (keyring crate, service
-//                         "com.teachmeeverything.app").
+//   Tauri desktop:        src/app/tauri.ts TauriSecretStore → encrypted vault
+//                         file (XChaCha20-Poly1305, 0600) in app data.
 //   iOS / Android (Expo): expo-secure-store → iOS Keychain / Android Keystore.
 // See docs/ARCHITECTURE.md "Secrets strategy".
 

@@ -564,8 +564,8 @@ function SettingsModal({
         </label>
         <div className="key-warning">
           {isTauri
-            ? "🔒 Keys are stored in your OS secret store (macOS Keychain / Windows Credential Manager / Linux Secret Service), never on disk."
-            : "🔒 Browser dev build stores keys in localStorage. Native builds (desktop/mobile) use the OS Keychain/Keystore via the SecretStore driver — see docs/ARCHITECTURE.md."}
+            ? "🔒 Keys are stored in an encrypted vault (XChaCha20-Poly1305, file mode 0600) inside app data — never plaintext on disk, never a system prompt or hang."
+            : "🔒 Browser dev build stores keys in localStorage. Desktop uses the encrypted vault (see docs/ARCHITECTURE.md); mobile will use Keychain/Keystore via the SecretStore driver."}
         </div>
         <div className="modal-actions">
           <button className="btn ghost" onClick={onClose}>

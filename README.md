@@ -40,10 +40,11 @@ Open the app, click **⚙ Model settings**, pick a preset (or wire any endpoint)
 | Ollama     | Chat Completions      | `http://localhost:11434/v1`     | local demo; ships `{"think": false}` extraBody for qwen3 |
 | Custom     | Chat Completions      | any OpenAI-compatible `/v1`     | vLLM, LiteLLM, llama.cpp server, proxies… |
 
-Keys go through a `SecretStore` driver interface (`src/core/secrets.ts`) and are stored in
-your **OS secret store in the desktop app** (macOS Keychain / Windows Credential Manager /
-Linux Secret Service, via the `keyring` crate). The browser build uses localStorage **for
-development only** — see `docs/ARCHITECTURE.md` §Secrets.
+Keys go through a `SecretStore` driver interface (`src/core/secrets.ts`). The desktop app
+stores them in an **encrypted vault** (XChaCha20-Poly1305, file mode 0600, in app data) —
+deliberately not the macOS Keychain, whose ACL checks can prompt or hang (observed as a
+frozen settings modal; see `docs/ARCHITECTURE.md` §Secrets). The browser build uses
+localStorage **for development only**.
 
 The `web_search` / `fetch_page` tools have two backends, selected automatically:
 - **Tauri desktop:** native Rust commands (`web_search`, `fetch_page`) — driver chain
@@ -63,8 +64,8 @@ src/core/            framework-free agent harness (portable to iOS/Android/deskt
   storage.ts         SessionStore driver interface (localStorage → SQLite)
 src/app/             React UI: chat, sessions, confusion button, curriculum panel,
                      sandboxed watermarked widget renderer, settings
-src/app/tauri.ts     desktop driver swap: Keychain secrets + native tool bridge
-src-tauri/           Tauri v2 shell: Rust web_search/fetch_page + keyring Keychain
+src/app/tauri.ts     desktop driver swap: encrypted-vault secrets + native tool bridge
+src-tauri/           Tauri v2 shell: Rust web_search/fetch_page + XChaCha20-Poly1305 vault
 ```
 
 ## Verified end-to-end (2026-11-29, local qwen3:4b)

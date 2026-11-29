@@ -10,10 +10,16 @@ export const isTauri =
 
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<T>(cmd, args);
+  const t0 = performance.now();
+  try {
+    return await invoke<T>(cmd, args);
+  } finally {
+    const ms = performance.now() - t0;
+    if (ms > 2000) console.warn(`[ipc] ${cmd} took ${Math.round(ms)}ms — unexpectedly slow`);
+  }
 }
 
-/** Keychain / Credential Manager / Secret Service via the keyring crate. */
+/** Encrypted file vault (XChaCha20-Poly1305) — no OS keychain, no prompts. */
 export function tauriSecretStore(): SecretStore {
   return {
     async get(k) {

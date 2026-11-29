@@ -1,19 +1,29 @@
-//! Real secret-store roundtrip (macOS Keychain / Windows Credential Manager /
-//! libsecret). Kept as an ignored-by-default integration test: run with
-//!   cargo test --test secrets_roundtrip -- --ignored
-//! because it touches the user's actual secret store.
+//! Round-trip against the REAL encrypted vault, in a temp dir. No OS secret
+//! store involved — this now runs as a normal (non-ignored) test.
+
+use std::path::Path;
 
 #[test]
-#[ignore]
-fn keychain_roundtrip() {
-    let key = "it.roundtrip.probe";
-    let val = "tme-test-value-".to_string() + &std::process::id().to_string();
+fn vault_roundtrip() {
+    let dir = std::env::temp_dir().join(format!("tme-vault-it-{}", std::process::id()));
+    let d = Path::new(&dir);
 
-    tme_desktop_lib::sec_set(key, &val).expect("sec_set failed");
-    let got = tme_desktop_lib::sec_get(key).expect("sec_get failed");
-    assert_eq!(got.as_deref(), Some(val.as_str()), "value read back mismatch");
+    tme_desktop_lib::vault_set(d, "it.probe", "v1").unwrap();
+    assert_eq!(tme_desktop_lib::vault_get(d, "it.probe").unwrap().as_deref(), Some("v1"));
+    tme_desktop_lib::vault_set(d, "it.probe", "v2").unwrap();
+    assert_eq!(tme_desktop_lib::vault_get(d, "it.probe").unwrap().as_deref(), Some("v2"));
 
-    tme_desktop_lib::sec_del(key).expect("sec_del failed");
-    let gone = tme_desktop_lib::sec_get(key).expect("sec_get after del failed");
-    assert_eq!(gone, None, "entry should be gone after delete");
+    // stored encrypted and locked down
+    let blob = std::fs::read(d.join("vault.json.enc")).unwrap();
+    assert!(!String::from_utf8_lossy(&blob).contains("v2"), "plaintext leaked into vault file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(d.join("vault.key")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "key file must be owner-only");
+    }
+
+    tme_desktop_lib::vault_del(d, "it.probe").unwrap();
+    assert_eq!(tme_desktop_lib::vault_get(d, "it.probe").unwrap(), None);
+    let _ = std::fs::remove_dir_all(&dir);
 }
