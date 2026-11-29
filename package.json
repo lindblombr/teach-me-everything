@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "tauri": "tauri",
-    "desktop:dev": "tauri dev",
+    "desktop:dev": "tauri dev --config '{\"build\":{\"devUrl\":\"http://localhost:5199/?tme-repro=1\"}}'",
     "desktop:build": "APPLE_SIGNING_IDENTITY='Teach Me Everything Dev' tauri build",
     "secrets:selftest": "\"src-tauri/target/release/bundle/macos/Teach Me Everything.app/Contents/MacOS/tme-desktop\" --secrets-selftest"
   },
