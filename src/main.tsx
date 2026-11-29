@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./app/App";
 import { isTauri, tauriSecretStore } from "./app/tauri";
+import { applyStoredScale, bumpFont, installFontShortcuts } from "./app/fontScale";
 import { setSecretStore } from "./core/secrets";
 import "./app/styles.css";
 
@@ -103,6 +104,19 @@ async function boot() {
     setSecretStore(tauriSecretStore());
   }
   installFetchSpy();
+  applyStoredScale();
+  installFontShortcuts();
+  if (isTauri) {
+    // Native View-menu items (and their accelerators) land as events; the JS
+    // key handler stays for the plain-browser path.
+    import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string>("font_cmd", (e) => bumpFont(e.payload as "up" | "down" | "reset"))
+      )
+      .catch(() => {
+        /* menu events are a convenience; shortcuts work regardless */
+      });
+  }
   devlog("boot", `origin=${location.origin} search=${location.search} isTauri=${isTauri}`);
   reproHook();
   createRoot(document.getElementById("root")!).render(

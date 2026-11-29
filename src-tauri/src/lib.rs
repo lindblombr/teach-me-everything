@@ -508,11 +508,124 @@ async fn secret_del(app: tauri::AppHandle, key: String) -> Result<(), String> {
 
 // ─── entry ─────────────────────────────────────────────────────────────────
 
+/// Menu items that must never take the whole menu (and app boot) down:
+/// an unparseable label/accelerator skips the item, logs, moves on.
+fn try_menu_item(
+    app: &tauri::App,
+    id: &str,
+    text: &str,
+) -> Option<tauri::menu::MenuItem<tauri::Wry>> {
+    match tauri::menu::MenuItemBuilder::with_id(id, text).build(app) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            eprintln!("[menu] skipping item {text:?}: {e}");
+            None
+        }
+    }
+}
+
+/// Full menu bar (App/Edit/Window are required once we replace the default:
+/// otherwise Edit loses Copy/Paste and macOS loses Quit). Font-size items
+/// carry no native accelerator on purpose — menu clicks land as events and
+/// the key equivalents are handled in JS (⌘/Ctrl +/-/0), which avoids both
+/// muda accelerator-parsing roulette and double-counted keypresses.
+fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{MenuBuilder, PredefinedMenuItem, SubmenuBuilder};
+
+    let (up_lbl, down_lbl, reset_lbl) = if cfg!(target_os = "macos") {
+        ("Increase Font ⌘+", "Decrease Font ⌘−", "Reset Font ⌘0")
+    } else {
+        ("Increase Font Ctrl++", "Decrease Font Ctrl+-", "Reset Font Ctrl+0")
+    };
+    let up = try_menu_item(app, "font_up", up_lbl);
+    let down = try_menu_item(app, "font_down", down_lbl);
+    let reset = try_menu_item(app, "font_reset", reset_lbl);
+
+    let mut view = SubmenuBuilder::new(app, "View");
+    if let Some(i) = &up {
+        view = view.item(i);
+    }
+    if let Some(i) = &down {
+        view = view.item(i);
+    }
+    if let Some(i) = &reset {
+        view = view.item(i);
+    }
+    let view = view.build()?;
+
+    let edit = SubmenuBuilder::new(app, "Edit")
+        .item(&PredefinedMenuItem::undo(app, None)?)
+        .item(&PredefinedMenuItem::redo(app, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, None)?)
+        .item(&PredefinedMenuItem::copy(app, None)?)
+        .item(&PredefinedMenuItem::paste(app, None)?)
+        .item(&PredefinedMenuItem::select_all(app, None)?)
+        .build()?;
+
+    let mut window = SubmenuBuilder::new(app, "Window")
+        .item(&PredefinedMenuItem::minimize(app, None)?)
+        .item(&PredefinedMenuItem::maximize(app, None)?);
+    if cfg!(target_os = "macos") {
+        window = window.item(&PredefinedMenuItem::fullscreen(app, None)?);
+    }
+    let window = window.build()?;
+
+    let mut builder = MenuBuilder::new(app);
+    #[cfg(target_os = "macos")]
+    {
+        let app_submenu = SubmenuBuilder::new(app, "Teach Me Everything")
+            .item(&PredefinedMenuItem::about(app, None, None)?)
+            .separator()
+            .item(&PredefinedMenuItem::services(app, None)?)
+            .separator()
+            .item(&PredefinedMenuItem::hide(app, None)?)
+            .item(&PredefinedMenuItem::hide_others(app, None)?)
+            .item(&PredefinedMenuItem::show_all(app, None)?)
+            .separator()
+            .item(&PredefinedMenuItem::quit(app, None)?)
+            .build()?;
+        builder = builder.item(&app_submenu);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let file = SubmenuBuilder::new(app, "File")
+            .item(&PredefinedMenuItem::close_window(app, None)?)
+            .build()?;
+        builder = builder.item(&file);
+    }
+    let menu = builder.item(&edit).item(&view).item(&window).build()?;
+    Ok(menu)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
+        .on_menu_event(|app, event| {
+            use tauri::Emitter;
+            match event.id().as_ref() {
+                "font_up" => {
+                    let _ = app.emit("font_cmd", "up");
+                }
+                "font_down" => {
+                    let _ = app.emit("font_cmd", "down");
+                }
+                "font_reset" => {
+                    let _ = app.emit("font_cmd", "reset");
+                }
+                _ => {}
+            }
+        })
         .setup(|app| {
+            match build_app_menu(app) {
+                Ok(m) => {
+                    if let Err(e) = app.set_menu(m) {
+                        eprintln!("[menu] set_menu failed, keeping default: {e}");
+                    }
+                }
+                Err(e) => eprintln!("[menu] custom menu failed, keeping default: {e}"),
+            }
             #[cfg(debug_assertions)]
             {
                 // Debug-only self-report so the dev loop can see what the
