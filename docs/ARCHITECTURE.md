@@ -105,6 +105,35 @@ a Developer ID identity.
 
 Same for sessions: `SessionStore` → expo-sqlite / Tauri SQL plugin.
 
+## Desktop HTTP pipeline traps (learned the hard way, 2026-11-29)
+
+The settings-modal freeze was **not** the Keychain (the vault build hung identically).
+Three compounding bugs, each independently instructive:
+
+1. **Tauri's WKWebView IPC transport *is* `window.fetch('ipc://…')`.** Swapping
+   `globalThis.fetch` to `@tauri-apps/plugin-http` unconditionally turns any plugin
+   error into infinite recursion (plugin error → IPC call → same global fetch →
+   plugin → …): one core pinned at 100%, window frozen, nothing in the console.
+   The fetch swap routes **only** `http(s):` URLs to the plugin; native fetch keeps
+   `ipc://`, `asset:`, `blob:`, `data:`.
+2. **Scope patterns are WHATWG URLPattern, and an omitted port means DEFAULT port.**
+   `"http://**"` silently refuses every explicit-port URL (`localhost:11434`,
+   `bigmac.local:8001`). Working set: `http(s)://**:**/**` plus `http(s)://**`.
+   Validate patterns empirically: `node -e "new URLPattern(p).test(url)"`.
+3. **No blast-radius guard.** `main.tsx installFetchSpy()` logs the caller stack at
+   40 fetches/3s and hard-refuses past 120/3s, so a future storm surfaces as an
+   error message instead of a hung window.
+
+Diagnosis pipeline (pixel-free, TCC-proof — WKWebView console never reaches
+os_log and the web area exposes no AX elements): Vite middleware `POST /__devlog`
+→ `.devlog.jsonl`; webview posts via **XHR** (bypasses the fetch swap); debug-only
+Rust `eval` self-reports the loaded URL; `npm run desktop:dev` boots the real
+desktop runtime against the dev server with `?tme-repro=<url>&tme-trace=1` to
+auto-fire the endpoint probe. Rust edits rebuild in seconds, JS hot-reloads.
+For system-side evidence, macOS writes `/Library/Logs/DiagnosticReports/
+com.apple.WebKit.WebContent*.cpu_resource.diag` when the web content process
+pins a CPU — the heaviest stack there named the recursion outright.
+
 ## Sidecar APIs (`/api/search`, `/api/fetch`)
 
 Browser dev: Vite middleware (driver chain SearXNG → DuckDuckGo Lite → Wikipedia; no key
