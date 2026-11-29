@@ -84,28 +84,33 @@ the transcript alone.
 
 | Platform | Driver | Backing store |
 |---|---|---|
-| Browser dev | `LocalSecretStore` (today) | localStorage ⚠ dev only |
+| Browser dev | `LocalSecretStore` | localStorage ⚠ dev only |
+| **Desktop (Tauri) — shipped** | `tauriSecretStore` → `secret_get/set/del` commands | **macOS Keychain / Windows Credential Manager / freedesktop Secret Service** (keyring crate, service `com.teachmeeverything.app`) |
 | iOS / macOS (Expo) | `expo-secure-store` | **iOS Keychain / macOS Keychain** |
 | Android (Expo) | `expo-secure-store` | Keystore (EncryptedSharedPreferences) |
-| Desktop (Tauri) | `tauri-plugin-stronghold` or `keyring` crate | OS keychain |
+
+macOS note: unsigned/ad-hoc dev builds may show the standard Keychain permission prompt
+after rebuilds (the ACL is tied to signing identity). A Developer ID–signed release prompt
+only on first use.
 
 Same for sessions: `SessionStore` → expo-sqlite / Tauri SQL plugin.
 
 ## Sidecar APIs (`/api/search`, `/api/fetch`)
 
-Needed because browsers can't scrape cross-origin. Today: Vite middleware (driver chain
-SearXNG → DuckDuckGo Lite → Wikipedia; no key required). Native: the same two shapes are
-served by a Rust command (Tauri) or a bundled sidecar (Expo) — `Settings.apiBase` already
-points at them; nothing in core changes.
+Browser dev: Vite middleware (driver chain SearXNG → DuckDuckGo Lite → Wikipedia; no key
+required). **Tauri desktop: replaced by native Rust commands** (`web_search`, `fetch_page`)
+behind the `ToolEndpoints.invoke` bridge — core never imports Tauri; the shell injects the
+implementation (`src/app/tauri.ts`). Expo: same bridge shape with a JS-side implementation.
 
-## Cross-platform plan (in order)
+## Cross-platform plan
 
-1. **Tauri desktop** — wraps `src/app` unchanged; adds keychain driver, sidecar as Rust
-   commands, single-instance + file:// widget caching. Small lift; reuses everything.
+1. **Tauri desktop — DONE.** Wraps `src/app` unchanged; Keychain via keyring crate,
+   search/fetch as Rust commands behind the `ToolEndpoints.invoke` bridge.
+   `npm run desktop:dev` / `npm run desktop:build`.
 2. **Expo mobile (iOS first)** — RN shell hosting the same webview UI, or RN-native chat
    with `react-native-webview` for WidgetFrame (sandboxing maps to `setSupportJavaScript`
    + intercepted navigation + injected CSP/watermark). Keychain + push ("daily review")
-   via expo.
+   via expo. (`src-tauri/icons/ios/` already carries the generated app icon set.)
 3. **Accounts/sync later** — sessions are plain JSON; CRDT (Yjs) or append-log sync.
 
 ## Guardrails overview

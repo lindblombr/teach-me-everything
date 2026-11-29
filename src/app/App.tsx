@@ -4,6 +4,7 @@ import { buildSystemPrompt, curriculumSummaryText } from "../core/prompt";
 import { runTurn, type ToolStatus } from "../core/tools";
 import type { Curriculum, Msg, Session } from "../core/types";
 import { mergeCurricula, newSession, sessions as sessionStore } from "../core/storage";
+import { isTauri, tauriToolInvoke } from "./tauri";
 import {
   getApiKey,
   loadSettings,
@@ -85,7 +86,10 @@ export default function App() {
             curriculumSummary: curriculumSummaryText(s.curricula),
           }),
           history: s.msgs,
-          endpoints: { apiBase: settings.apiBase || location.origin },
+          endpoints: {
+            apiBase: settings.apiBase || location.origin,
+            invoke: isTauri ? tauriToolInvoke : undefined,
+          },
           signal: ctrl.signal,
           handlers: {
             onText: (c) =>
@@ -527,8 +531,9 @@ function SettingsModal({
           <input value={s.apiBase} onChange={(e) => setS({ ...s, apiBase: e.target.value })} placeholder="http://localhost:5199" />
         </label>
         <div className="key-warning">
-          🔒 Browser dev build stores keys in localStorage. Native builds (iOS/Android/desktop) use the OS
-          Keychain/Keystore via the SecretStore driver — see docs/ARCHITECTURE.md.
+          {isTauri
+            ? "🔒 Keys are stored in your OS secret store (macOS Keychain / Windows Credential Manager / Linux Secret Service), never on disk."
+            : "🔒 Browser dev build stores keys in localStorage. Native builds (desktop/mobile) use the OS Keychain/Keystore via the SecretStore driver — see docs/ARCHITECTURE.md."}
         </div>
         <div className="modal-actions">
           <button className="btn ghost" onClick={onClose}>

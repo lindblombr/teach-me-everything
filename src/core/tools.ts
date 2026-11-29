@@ -35,6 +35,11 @@ export const TOOL_DEFS: ToolDef[] = [
 export type ToolEndpoints = {
   /** base URL serving /api/search and /api/fetch (dev middleware or native sidecar) */
   apiBase: string;
+  /**
+   * Native tool bridge (Tauri/Expo). When present it REPLACES the HTTP
+   * sidecar: core stays framework-free, the shell injects the implementation.
+   */
+  invoke?: (name: string, args: Record<string, unknown>) => Promise<string>;
 };
 
 export type ToolStatus = { phase: "searching" | "fetching" | "idle"; label: string };
@@ -152,6 +157,14 @@ export async function executeTool(
     args = JSON.parse(tc.argsJson || "{}");
   } catch {
     /* malformed args → let the tool report missing params */
+  }
+
+  if (ep.invoke) {
+    try {
+      return await ep.invoke(tc.name, args);
+    } catch (e) {
+      return `ERROR: ${tc.name} failed: ${e instanceof Error ? e.message : String(e)}`;
+    }
   }
 
   if (tc.name === "web_search") {

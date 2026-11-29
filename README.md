@@ -24,25 +24,30 @@ knowledge checks → confusion-triggered side-curricula → grounded facts via w
 
 ```bash
 npm install
-npm run dev          # http://localhost:5199
+npm run dev          # http://localhost:5199   (browser dev)
+npm run desktop:dev  # Tauri window against the same dev server
+npm run desktop:build  # .app + .dmg in src-tauri/target/release/bundle/
 ```
 
 Open the app, click **⚙ Model settings**, pick a preset (or wire any endpoint):
 
 | Preset     | Wire                  | Base URL                        | Notes |
 |------------|-----------------------|---------------------------------|-------|
-| Anthropic  | Anthropic Messages    | `https://api.anthropic.com`     | direct browser calls via `anthropic-dangerous-direct-browser-access` |
+| Anthropic  | Anthropic Messages    | `https://api.anthropic.com`     | direct calls via `anthropic-dangerous-direct-browser-access` |
 | OpenAI     | Chat Completions      | `https://api.openai.com/v1`     | |
 | Ollama     | Chat Completions      | `http://localhost:11434/v1`     | local demo; ships `{"think": false}` extraBody for qwen3 |
 | Custom     | Chat Completions      | any OpenAI-compatible `/v1`     | vLLM, LiteLLM, llama.cpp server, proxies… |
 
-Keys are stored through a `SecretStore` driver interface (`src/core/secrets.ts`). The browser
-build uses localStorage **for development only**; native builds swap in the OS
-Keychain/Keystore — see `docs/ARCHITECTURE.md` §Secrets.
+Keys go through a `SecretStore` driver interface (`src/core/secrets.ts`) and are stored in
+your **OS secret store in the desktop app** (macOS Keychain / Windows Credential Manager /
+Linux Secret Service, via the `keyring` crate). The browser build uses localStorage **for
+development only** — see `docs/ARCHITECTURE.md` §Secrets.
 
-The `web_search` / `fetch_page` tools hit `/api/search` + `/api/fetch` served by the dev
-middleware in `vite.config.ts` (driver chain: SearXNG via `SEARXNG_BASE` env → DuckDuckGo
-Lite → Wikipedia; no API key required).
+The `web_search` / `fetch_page` tools have two backends, selected automatically:
+- **Tauri desktop:** native Rust commands (`web_search`, `fetch_page`) — driver chain
+  DuckDuckGo Lite → Wikipedia; no CORS, no sidecar, no API key.
+- **Browser dev:** `/api/search` + `/api/fetch` middleware in `vite.config.ts`
+  (chain: SearXNG via `SEARXNG_BASE` env → DuckDuckGo Lite → Wikipedia; no key required).
 
 ## What's in the box
 
@@ -56,6 +61,8 @@ src/core/            framework-free agent harness (portable to iOS/Android/deskt
   storage.ts         SessionStore driver interface (localStorage → SQLite)
 src/app/             React UI: chat, sessions, confusion button, curriculum panel,
                      sandboxed watermarked widget renderer, settings
+src/app/tauri.ts     desktop driver swap: Keychain secrets + native tool bridge
+src-tauri/           Tauri v2 shell: Rust web_search/fetch_page + keyring Keychain
 ```
 
 ## Verified end-to-end (2026-11-29, local qwen3:4b)
