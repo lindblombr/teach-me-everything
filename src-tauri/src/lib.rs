@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::time::Duration;
 
 const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
-const KEYCHAIN_SERVICE: &str = "com.teachmeeverything.app";
+const KEYCHAIN_SERVICE: &str = "com.teachmeeverything.desktop";
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 

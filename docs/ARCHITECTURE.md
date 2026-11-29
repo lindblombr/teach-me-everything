@@ -85,7 +85,7 @@ the transcript alone.
 | Platform | Driver | Backing store |
 |---|---|---|
 | Browser dev | `LocalSecretStore` | localStorage ⚠ dev only |
-| **Desktop (Tauri) — shipped** | `tauriSecretStore` → `secret_get/set/del` commands | **macOS Keychain / Windows Credential Manager / freedesktop Secret Service** (keyring crate, service `com.teachmeeverything.app`) |
+| **Desktop (Tauri) — shipped** | `tauriSecretStore` → `secret_get/set/del` commands | **macOS Keychain / Windows Credential Manager / freedesktop Secret Service** (keyring crate, service `com.teachmeeverything.desktop`) |
 | iOS / macOS (Expo) | `expo-secure-store` | **iOS Keychain / macOS Keychain** |
 | Android (Expo) | `expo-secure-store` | Keystore (EncryptedSharedPreferences) |
 
