@@ -19,6 +19,28 @@ possible: Prompt (P), Structure/UX (S), Code (C), Model-audit (A, planned).
   img-src data:; media-src data:` → the widget cannot phone home or load external code.
 - Watermark overlay sits at max z-index with `pointer-events:none` and a repaint timer.
 
+### Widget acceptance harness (widgets must WORK, not just render)
+
+Learner-reported failures ("didn't know what to do", "input did nothing") are
+enforced against, not just prompted for. Every closed widget is mounted and
+attacked by an injected harness (head-injected so `window.onerror` catches
+load-time errors too):
+
+- clicks/drags every button/slider/select/textarea (max 6), counts real DOM
+  mutations via MutationObserver (watermark mutations filtered out);
+- canvas widgets: pixel-snapshot diff for animation + synthetic pointer drag;
+- requires a visible imperative instruction line (Try/Click/Drag/Slide/…);
+- parent-side watchdog (20s) catches `while(true)` widgets that block their own
+  watchdog; a 15s in-iframe watchdog covers the rest.
+
+Failure reasons go straight back to the model ("widget doctor", max 2 rounds,
+`core/widgets.ts` + `app/doctor.ts`) with the hard requirements restated; the
+badge shows ✓ self-tested / 🔧 repairing / ⚠ needs work. Verdict logic and lint
+are framework-free in `core/widgets.ts`; fixture-proven against good/broken/
+static/canvas-drag/hang widgets (hidden-tab lesson: never gate on
+`offsetParent`/`getClientRects` — they lie before first layout in background
+tabs; dispatch + mutations + `toDataURL` all work without layout).
+
 **Honest limits:** watermarks deter copy-paste; they cannot stop a screenshot or a
 photo of the screen. The contract/prompt layer reduces artifacts being *generable in
 submit-ready form* (no essays, no rewrite). A content-side "this looks like finished

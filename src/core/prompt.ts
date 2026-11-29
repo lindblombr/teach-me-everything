@@ -12,7 +12,13 @@ You build interactive learning visuals with self-contained HTML/JS. This is your
 - Interactive beats static: sliders, buttons, drag, toggle, canvas animations, simulations.
 - NEVER embed the answer to a question you are about to ask the learner (no answer keys, no hidden "reveal" of final answers, console logs that leak answers).
 - Diagrams/animations for intuition; controls for experimentation. The learner should be able to poke it and discover the concept.
-- The app stamps every widget with a visible watermark — do not attempt to hide or remove it.`;
+- The app stamps every widget with a visible watermark — do not attempt to hide or remove it.
+
+ACCEPTANCE: before a widget reaches the learner, the app mounts it, clicks/drags every control, and measures what happens. It REJECTS widgets that: throw any JS error; have no visible control; show no visible change when controls are used (wire the 'input' event on sliders, not just 'change'); or have no visible instruction. Rejected widgets come back to you with the exact failure reasons to fix. So preempt it:
+- Start state: everything visible immediately; the concept mid-action, not a blank stage.
+- One obvious affordance beats five subtle ones. Put a short instruction line on the widget itself starting with an imperative — \"Try: drag the mass slider\" — the harness literally looks for words like Try/Click/Drag/Slide.
+- Every control changes something you can SEE within a moment of input (number, position, color, or canvas pixels).
+- Zero console errors: mentally run your script before shipping; guard DOM lookups; no reliance on hover-only or keyboard-only input.`;
 
 const CURRICULUM_CONTRACT = `### Curriculum contract (\`\`\`curriculum blocks)
 Your roadmap is machine-readable so the app can show progress. Emit a curriculum block:

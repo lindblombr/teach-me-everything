@@ -1,5 +1,7 @@
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { Block } from "../core/blocks";
+import { evaluateSmoke, lintWidgetHtml, type SmokeReport } from "../core/widgets";
+import { fixWidget } from "./doctor";
 
 /**
  * Sandboxed renderer for agent-generated HTML learning widgets.
@@ -10,11 +12,120 @@ import type { Block } from "../core/blocks";
  *  - CSP meta inside the doc: no external loads, no framing, no fetching.
  *  - Watermark overlay: fixed, pointer-events:none, high z-index, re-injected
  *    on a timer — a deterrence layer, not an enforcement layer (documented).
+ *  - ACCEPTANCE HARNESS (injected below): the widget is mounted, every
+ *    control is clicked/dragged, and we measure JS errors, real DOM/pixel
+ *    response, and whether an instruction is visible. Failures auto-trigger
+ *    the "widget doctor" (a repair call to the model), max 2 rounds.
  */
 
-function wrap(html: string): string {
+const MAX_FIX_ROUNDS = 2;
+
+/**
+ * Harness injected into every widget. Reports via postMessage to the parent
+ * (opaque-origin sandbox still allows that). Counts only NON-watermark
+ * mutations so our own overlay can't fake a "responsive" result.
+ */
+const SMOKE_SCRIPT = `
+(function(){
+  var R={errors:[],controls:0,checked:0,mutations:0,canvas:false,animating:false,canvasResponded:false,instructions:false,completed:false};
+  window.addEventListener('error',function(e){if(R.errors.length<3)R.errors.push(String(e.message||'error').slice(0,160));});
+  window.addEventListener('unhandledrejection',function(e){if(R.errors.length<3)R.errors.push('promise: '+String(e.reason).slice(0,140));});
+  function send(){try{parent.postMessage({__tmeSmoke:R},'*');}catch(e){}}
+  function mine(rec){
+    var t=rec.target;var el=t&&(t.nodeType===1?t:t.parentElement);
+    if(el&&el.closest&&el.closest('#tme-wm,#tme-wm-badge,#tme-wm-style'))return false;
+    for(var i=0;i<rec.addedNodes.length;i++){var n=rec.addedNodes[i];
+      if(n.nodeType===1&&/^tme-/.test(n.id||''))return false;}
+    if(el&&el.id&&/^tme-/.test(el.id))return false;
+    return true;
+  }
+  function boot(){
+    if(!document.body){setTimeout(boot,100);return;}
+    setTimeout(run,500); /* let app scripts settle */
+  }
+  function run(){
+    var mo=new MutationObserver(function(rs){for(var i=0;i<rs.length;i++)if(mine(rs[i]))R.mutations++;});
+    mo.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});
+    var txt=(document.body.innerText||'').replace(/\\s+/g,' ').slice(0,4000);
+    R.instructions=/(\\btry\\b|\\bclick\\b|\\bdrag\\b|\\bslide\\b|\\bpress\\b|\\bmove\\b|\\btap\\b|\\badjust\\b|\\btoggle\\b|\\btype\\b|\\bpull\\b|\\bwhat happens\\b)/i.test(txt);
+    var rawCtl=document.querySelectorAll('button,input,select,textarea,[role=button]');
+    // NOTE: no visibility filtering — offsetParent/getClientRects lie (null/0)
+    // in hidden/background tabs until a layout pass happens; empirically
+    // proven flaky. Event dispatch + MutationObserver + canvas toDataURL
+    // all work without layout, so interactivity evidence needs none.
+    var ctl=[].slice.call(rawCtl);
+    R.controls=ctl.length;
+    var canv=[].slice.call(document.querySelectorAll('canvas'));
+    R.canvas=canv.length>0;
+    function snap(c){try{return c.toDataURL();}catch(e){return '';}}
+    var c0=canv[0];
+    var before=c0?snap(c0):'';
+    setTimeout(function(){
+      if(c0&&before){var mid=snap(c0);R.animating=(mid&&mid!==before);before=mid||before;}
+      var i=0,limit=Math.min(ctl.length,6); /* caps worst-case: hidden tabs clamp setTimeout to 1s */
+      function step(){
+        if(i>=limit){probeCanvas();return;}
+        var el=ctl[i++];
+        try{
+          var tag=el.tagName;
+          if(tag==='INPUT'){
+            var t=(el.type||'').toLowerCase();
+            if(t==='range'||t==='number'){
+              var mx=parseFloat(el.max||'100'),mn=parseFloat(el.min||'0');
+              el.value=String(mn+(mx-mn)*(parseFloat(el.value||String(mn))>mn+(mx-mn)*0.6?0.25:0.75));
+              el.dispatchEvent(new Event('input',{bubbles:true}));
+              el.dispatchEvent(new Event('change',{bubbles:true}));
+            } else if(t==='checkbox'||t==='radio'){el.click();}
+            else{el.dispatchEvent(new Event('input',{bubbles:true}));}
+          } else if(tag==='SELECT'){
+            if(el.options.length>1){el.selectedIndex=(el.selectedIndex+1)%el.options.length;
+              el.dispatchEvent(new Event('change',{bubbles:true}));}
+          } else {
+            el.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,view:window}));
+            el.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,view:window}));
+            el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,view:window}));
+          }
+          R.checked++;
+        }catch(e){if(R.errors.length<3)R.errors.push('interact: '+String(e.message||e).slice(0,120));}
+        setTimeout(step,130);
+      }
+      function probeCanvas(){
+        if(!c0){finish();return;}
+        try{
+          var r=c0.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;
+          var opt=function(x,y){return {bubbles:true,cancelable:true,view:window,clientX:x,clientY:y};};
+          c0.dispatchEvent(new PointerEvent('pointerdown',opt(cx,cy)));
+          for(var k=1;k<=6;k++){
+            c0.dispatchEvent(new PointerEvent('pointermove',opt(cx+k*8*r.width/100+1,cy+k*3)));
+            document.dispatchEvent(new MouseEvent('mousemove',opt(cx+k*8*r.width/100+1,cy+k*3)));
+          }
+          c0.dispatchEvent(new PointerEvent('pointerup',opt(cx+50,cy+18)));
+          c0.dispatchEvent(new MouseEvent('mousedown',opt(cx,cy)));
+          for(var k2=1;k2<=6;k2++)c0.dispatchEvent(new MouseEvent('mousemove',opt(cx+k2*9,cy+k2*4)));
+          c0.dispatchEvent(new MouseEvent('mouseup',opt(cx+54,cy+24)));
+        }catch(e){}
+        setTimeout(function(){
+          try{var after=snap(c0);if(after&&before)R.canvasResponded=(after!==before);}catch(e){}
+          finish();
+        },400);
+      }
+      function finish(){
+        mo.disconnect();R.completed=true;send();
+      }
+      step();
+    },c0?260:20);
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
+  setTimeout(function(){if(!R.completed){R.completed=false;send();}},15000); /* watchdog (hidden tabs clamp timers to 1s; full sweep ≈10s worst case) */
+})();`;
+
+export function wrap(html: string): string {
   const isDoc = /<html[\s>]/i.test(html.slice(0, 400));
   const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:;">`;
+  // smoke harness goes in <head> BEFORE any widget script, so its
+  // window.onerror catches load-time errors too (fixture-proven);
+  // the watermark stays at the body end — it needs nodes to exist.
+  const smoke = `<script>${SMOKE_SCRIPT}</script>`;
   const guard = `
 <style id="tme-wm-style">
   #tme-wm{position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important;
@@ -35,20 +146,107 @@ function wrap(html: string): string {
     var st=document.getElementById('tme-wm-style');
     if(st&&!document.head.contains(st))document.head.appendChild(st);
   }
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',paint);else paint();
+  if (document.readyState==='loading')document.addEventListener('DOMContentLoaded',paint);else paint();
   setInterval(paint,800);
 })();
 </script>`;
   if (isDoc) {
     return html
-      .replace(/<head([^>]*)>/i, `<head$1>${csp}`)
+      .replace(/<head([^>]*)>/i, `<head$1>${csp}${smoke}`)
       .replace(/<\/body>/i, `${guard}</body>`);
   }
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${csp}</head><body style="margin:0;font-family:system-ui,sans-serif;color:#e6e9f0;background:#10131a">${html}${guard}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${csp}${smoke}</head><body style="margin:0;font-family:system-ui,sans-serif;color:#e6e9f0;background:#10131a">${html}${guard}</body></html>`;
 }
 
-export const WidgetFrame = memo(function WidgetFrame({ block }: { block: Extract<Block, { kind: "widget" }> }) {
-  const srcDoc = useMemo(() => wrap(block.content), [block.content]);
+type Status =
+  | { s: "checking" }
+  | { s: "pass" }
+  | { s: "fixing"; round: number }
+  | { s: "fail"; why: string[] };
+
+/**
+ * fix: asks the model for a repaired widget (injected from App so this
+ * component never touches settings/keys). Returns null when unfixable.
+ */
+export const WidgetFrame = memo(function WidgetFrame({
+  block,
+  fix = fixWidget,
+}: {
+  block: Extract<Block, { kind: "widget" }>;
+  fix?: (html: string, issues: string[]) => Promise<string | null>;
+}) {
+  const [html, setHtml] = useState(block.content);
+  const [status, setStatus] = useState<Status>({ s: "checking" });
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const roundsRef = useRef(0);
+  const busyRef = useRef(false);
+
+  const srcDoc = useMemo(() => wrap(html), [html]);
+
+  // new streamed widget → reset the acceptance pipeline
+  useEffect(() => {
+    setHtml(block.content);
+    setStatus({ s: "checking" });
+    roundsRef.current = 0;
+    busyRef.current = false;
+  }, [block.content]);
+
+  // Parent-side watchdog: a widget stuck in while(true) can block its own
+  // in-iframe watchdog too — only the parent can call that hang out.
+  useEffect(() => {
+    if (status.s !== "checking") return;
+    const t = setTimeout(() => {
+      void runFailurePath(
+        ["the widget never reported back within 20s — likely an infinite loop or a crash so hard its own test harness froze"],
+        html
+      );
+    }, 20_000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [html, status.s]);
+
+  const runFailurePath = async (reasons: string[], currentHtml: string) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const issues = [...new Set([...lintWidgetHtml(currentHtml), ...reasons])];
+    if (fix && roundsRef.current < MAX_FIX_ROUNDS) {
+      roundsRef.current += 1;
+      setStatus({ s: "fixing", round: roundsRef.current });
+      try {
+        const fixed = await fix(currentHtml, issues);
+        if (fixed && fixed.trim() !== currentHtml.trim()) {
+          setHtml(fixed); // fresh iframe → harness re-runs → loop or pass
+          setStatus({ s: "checking" });
+          busyRef.current = false;
+          return;
+        }
+      } catch {
+        /* doctor unreachable → fall through to fail badge */
+      }
+      setStatus({ s: "fail", why: issues });
+    } else {
+      setStatus({ s: "fail", why: issues });
+    }
+    busyRef.current = false;
+  };
+
+  // Smoke results from the (possibly re-mounted) iframe.
+  useEffect(() => {
+    const onMsg = (e: MessageEvent) => {
+      if (!e.data || (e.data as { __tmeSmoke?: unknown }).__tmeSmoke === undefined) return;
+      const frame = iframeRef.current;
+      if (!frame || e.source !== frame.contentWindow) return;
+      if (status.s !== "checking") return;
+      const report = e.data as { __tmeSmoke: SmokeReport };
+      const why = evaluateSmoke(report.__tmeSmoke);
+      if (why.length === 0) setStatus({ s: "pass" });
+      else void runFailurePath(why, html);
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [html, status.s]);
+
   if (block.open) {
     return (
       <div className="widget-frame widget-building">
@@ -56,19 +254,48 @@ export const WidgetFrame = memo(function WidgetFrame({ block }: { block: Extract
       </div>
     );
   }
+
   const openTab = () => {
     const blob = new Blob([srcDoc], { type: "text/html" });
     window.open(URL.createObjectURL(blob), "_blank");
   };
+
+  const badge =
+    status.s === "checking" ? (
+      <span className="widget-badge widget-badge-checking" title="mounting, clicking every control, checking for response">
+        self-testing…
+      </span>
+    ) : status.s === "fixing" ? (
+      <span className="widget-badge widget-badge-fixing" title="the self-test failed; asking the tutor to repair it">
+        🔧 repairing ({status.round}/{MAX_FIX_ROUNDS})…
+      </span>
+    ) : status.s === "pass" ? (
+      <span className="widget-badge widget-badge-pass" title="the app clicked every control and the widget responded">
+        ✓ self-tested
+      </span>
+    ) : (
+      <span className="widget-badge widget-badge-fail" title={status.why.join("\n")}>
+        ⚠ needs work
+      </span>
+    );
+
   return (
     <div className="widget-frame">
       <div className="widget-bar">
-        <span className="widget-dot" /> Interactive learning visual
+        <span className="widget-dot" /> Interactive learning visual {badge}
         <button className="widget-expand" onClick={openTab} title="Open in new tab">
           ⤢
         </button>
       </div>
+      {status.s === "fail" && (
+        <div className="widget-fail-note">
+          This widget didn’t pass the app’s self-test. Hover the badge for details — the tutor can
+          also just explain this one with words; ask away.
+        </div>
+      )}
       <iframe
+        ref={iframeRef}
+        key={srcDoc}
         title="Learning widget"
         sandbox="allow-scripts"
         srcDoc={srcDoc}
