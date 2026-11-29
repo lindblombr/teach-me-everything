@@ -207,3 +207,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
   .curriculum { position: fixed; right: 0; top: 0; bottom: 0; width: 300px; z-index: 40; }
   .curriculum.closed { display: none; }
 }
+
+.probe-row { display: flex; align-items: center; gap: 10px; margin: -4px 0 10px; }
+.probe-row .btn { white-space: nowrap; }
+.probe-ok { color: var(--ok, #4ade80); font-size: 12.5px; word-break: break-word; }
+.probe-err { color: #f87171; font-size: 12.5px; word-break: break-word; white-space: pre-wrap; }

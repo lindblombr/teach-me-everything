@@ -4,6 +4,7 @@
 //   OpenAI-compat: /chat/completions SSE (data: {...}, delta.tool_calls[])
 // Verified against real endpoints + spec-shaped fixture servers.
 
+import { connectError } from "./models";
 import type { Msg, ModelConfig, StreamResultLike, ToolCall, ToolDef } from "./types";
 
 export type StreamHandlers = {
@@ -73,12 +74,31 @@ async function post(
   body: unknown,
   signal?: AbortSignal
 ): Promise<Response> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...headers },
-    body: JSON.stringify(body),
-    signal,
-  });
+  let res: Response;
+  const ctrl = new AbortController();
+  let byUser = false;
+  if (signal) {
+    if (signal.aborted) byUser = true;
+    else signal.addEventListener("abort", () => { byUser = true; ctrl.abort(); }, { once: true });
+  }
+  // Headers must arrive within 20s; a live stream may run for minutes after that.
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    if (byUser) throw e;
+    if (e instanceof Error && e.name === "AbortError") {
+      throw new Error(`The endpoint did not respond within 20s (${url}). It may be down, overloaded, or unreachable from this machine.`);
+    }
+    throw connectError(url, e);
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     const txt = await res.text().catch(() => "");
     throw new Error(`${res.status} ${res.statusText}: ${txt.slice(0, 600)}`);

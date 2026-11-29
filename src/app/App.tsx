@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseAssistantBlocks } from "../core/blocks";
 import { buildSystemPrompt, curriculumSummaryText } from "../core/prompt";
+import { listModels } from "../core/models";
 import { runTurn, type ToolStatus } from "../core/tools";
 import type { Curriculum, Msg, Session } from "../core/types";
 import { mergeCurricula, newSession, sessions as sessionStore } from "../core/storage";
@@ -466,12 +467,27 @@ function SettingsModal({
   const [s, setS] = useState<Settings>({ ...settings });
   const [key, setKey] = useState("");
   const [keyDirty, setKeyDirty] = useState(false);
+  const [probe, setProbe] = useState<{ busy: boolean; ok: boolean; msg: string } | null>(null);
+  const [modelIds, setModelIds] = useState<string[]>([]);
   useEffect(() => {
     getApiKey(settings).then(setKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const extraText = useMemo(() => JSON.stringify(settings.extraBody ?? {}, null, 0), [settings]);
   const [extra, setExtra] = useState(extraText);
+
+  async function testEndpoint() {
+    setProbe({ busy: true, ok: false, msg: "Testing connection…" });
+    try {
+      const apiKey = keyDirty ? key : await getApiKey(s);
+      const ids = await listModels({ kind: s.kind, baseUrl: s.baseUrl, apiKey });
+      setModelIds(ids);
+      setProbe({ busy: false, ok: true, msg: `✓ ${ids.length} model${ids.length === 1 ? "" : "s"}: ${ids.slice(0, 3).join(", ")}${ids.length > 3 ? "…" : ""}` });
+      if (!s.model || !ids.includes(s.model)) setS((p) => ({ ...p, model: ids[0] }));
+    } catch (e) {
+      setProbe({ busy: false, ok: false, msg: `✗ ${e instanceof Error ? e.message : String(e)}` });
+    }
+  }
 
   return (
     <div className="modal-bg" onClick={onClose}>
@@ -506,9 +522,25 @@ function SettingsModal({
           Base URL
           <input value={s.baseUrl} onChange={(e) => setS({ ...s, baseUrl: e.target.value })} placeholder="https://api.openai.com/v1" />
         </label>
+        <div className="probe-row">
+          <button className="btn ghost" disabled={probe?.busy} onClick={testEndpoint}>
+            {probe?.busy ? "Testing…" : "Test & load models"}
+          </button>
+          {probe && !probe.busy && <span className={probe.ok ? "probe-ok" : "probe-err"}>{probe.msg}</span>}
+        </div>
         <label>
           Model
-          <input value={s.model} onChange={(e) => setS({ ...s, model: e.target.value })} placeholder="claude-sonnet-4-5 / gpt-4o / qwen3:4b" />
+          <input
+            value={s.model}
+            onChange={(e) => setS({ ...s, model: e.target.value })}
+            placeholder={modelIds.length ? "pick from the list or type…" : "claude-sonnet-4-5 / gpt-4o / qwen3:4b"}
+            list="model-ids"
+          />
+          <datalist id="model-ids">
+            {modelIds.map((id) => (
+              <option key={id} value={id} />
+            ))}
+          </datalist>
         </label>
         <label>
           API key
