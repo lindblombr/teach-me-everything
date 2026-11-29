@@ -89,9 +89,13 @@ the transcript alone.
 | iOS / macOS (Expo) | `expo-secure-store` | **iOS Keychain / macOS Keychain** |
 | Android (Expo) | `expo-secure-store` | Keystore (EncryptedSharedPreferences) |
 
-macOS note: unsigned/ad-hoc dev builds may show the standard Keychain permission prompt
-after rebuilds (the ACL is tied to signing identity). A Developer ID–signed release prompt
-only on first use.
+macOS note: dev builds are signed with a stable self-signed identity
+(`scripts/create-dev-identity.sh`, run once per machine; `npm run desktop:build` uses it via
+`APPLE_SIGNING_IDENTITY`). The Keychain ACL binds to the signing **certificate**, so rebuilds
+no longer trigger "wants to use your confidential information" prompts or freezes — verified
+by `npm run secrets:selftest` (create with one build, verify with a genuinely different
+rebuild). Unsigned/ad-hoc builds WILL prompt after each rebuild; always build via
+`npm run desktop:build`. A Developer ID–signed release prompts only on first use.
 
 Same for sessions: `SessionStore` → expo-sqlite / Tauri SQL plugin.
 

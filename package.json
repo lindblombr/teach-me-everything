@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "desktop:dev": "tauri dev",
-    "desktop:build": "tauri build"
+    "desktop:build": "APPLE_SIGNING_IDENTITY='Teach Me Everything Dev' tauri build",
+    "secrets:selftest": "\"src-tauri/target/release/bundle/macos/Teach Me Everything.app/Contents/MacOS/tme-desktop\" --secrets-selftest"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

@@ -340,6 +340,59 @@ pub fn sec_del(key: &str) -> Result<(), String> {
     }
 }
 
+/// CLI self-test (`--secrets-selftest`, stage via TME_SELFTEST env).
+/// Run `create` with one build and `verify` with the next rebuild to prove
+/// the signing identity (and therefore the Keychain ACL) is stable across
+/// builds — a broken identity shows up as a hang/prompt or NoEntry here.
+pub fn secrets_selftest() -> i32 {
+    let stage = std::env::var("TME_SELFTEST").unwrap_or_else(|_| "roundtrip".into());
+    let key = "selftest.crossbuild";
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let outcome: Result<(), String> = (|| match stage.as_str() {
+        "create" => {
+            let val = format!("probe-{nanos}");
+            sec_set(key, &val)?;
+            println!("CREATED {val}");
+            Ok(())
+        }
+        "verify" => match sec_get(key) {
+            Ok(Some(v)) => {
+                println!("READ {v}");
+                sec_del(key)?;
+                if v.starts_with("probe-") {
+                    Ok(())
+                } else {
+                    Err(format!("unexpected value {v}"))
+                }
+            }
+            Ok(None) => Err("NoEntry — ACL/identity broke across builds".into()),
+            Err(e) => Err(e),
+        },
+        _ => {
+            let val = format!("probe-{nanos}");
+            sec_set(key, &val)?;
+            let got = sec_get(key)?;
+            sec_del(key)?;
+            if got.as_deref() == Some(val.as_str()) {
+                println!("ROUNDTRIP OK");
+                Ok(())
+            } else {
+                Err(format!("mismatch: wrote {val}, read {got:?}"))
+            }
+        }
+    })();
+    match outcome {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("SELFTEST FAIL: {e}");
+            2
+        }
+    }
+}
+
 #[tauri::command]
 async fn secret_set(key: String, value: String) -> Result<(), String> {
     // NEVER on the main thread: a keychain ACL check can block on the security
@@ -424,3 +477,4 @@ mod tests {
         assert_eq!(percent_decode("plain"), "plain");
     }
 }
+// build probe 073055000

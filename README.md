@@ -26,7 +26,9 @@ knowledge checks → confusion-triggered side-curricula → grounded facts via w
 npm install
 npm run dev          # http://localhost:5199   (browser dev)
 npm run desktop:dev  # Tauri window against the same dev server
-npm run desktop:build  # .app + .dmg in src-tauri/target/release/bundle/
+bash scripts/create-dev-identity.sh   # once per machine: stable dev codesign identity
+npm run desktop:build  # signed .app + .dmg in src-tauri/target/release/bundle/
+npm run secrets:selftest  # keychain ACL sanity check (--secrets-selftest)
 ```
 
 Open the app, click **⚙ Model settings**, pick a preset (or wire any endpoint):
