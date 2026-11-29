@@ -1,0 +1,190 @@
+// Agent harness: tool definitions + the streaming turn loop.
+// The loop appends assistant/tool messages into the session history in place
+// and streams UI callbacks; it is framework-agnostic (no React imports).
+
+import { streamChat, type StreamHandlers } from "./providers";
+import type { Msg, ModelConfig, ToolCall, ToolDef } from "./types";
+
+export const TOOL_DEFS: ToolDef[] = [
+  {
+    name: "web_search",
+    description:
+      "Search the web. Returns ranked results with title, url, snippet. Use BEFORE teaching verifiable facts (rule 3) and when researching proven teaching approaches.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search query" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "fetch_page",
+    description:
+      "Fetch one URL and return its readable text (title + body, truncated). Use for the 1–2 most promising sources from web_search.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Absolute http(s) URL" },
+      },
+      required: ["url"],
+    },
+  },
+];
+
+export type ToolEndpoints = {
+  /** base URL serving /api/search and /api/fetch (dev middleware or native sidecar) */
+  apiBase: string;
+};
+
+export type ToolStatus = { phase: "searching" | "fetching" | "idle"; label: string };
+
+export type TurnOptions = {
+  cfg: ModelConfig;
+  system: string;
+  history: Msg[]; // mutated: new assistant/tool messages are appended
+  endpoints: ToolEndpoints;
+  handlers: StreamHandlers;
+  signal?: AbortSignal;
+  maxIterations?: number;
+  onToolStatus?: (s: ToolStatus) => void;
+};
+
+export type TurnOutcome = {
+  stop: "end" | "tool_calls" | "length" | "aborted" | "error";
+  error?: string;
+};
+
+// ─── wire history management ───────────────────────────────────────────────
+// Stored history keeps full text for the UI; the WIRE copy is compressed so
+// long sessions with big widgets fit small-context models:
+//   - widget/curriculum block bodies collapse to a stub line
+//   - older tool_results truncate
+//   - oldest turns drop until under a rough char budget (system prompt is
+//     never dropped; tool_use/tool_result pairs stay aligned via dropping
+//     whole turns from the head)
+
+const WIRE_CHAR_BUDGET = 26000;
+const TOOL_RESULT_KEEP = 1400;
+
+export function compressForWire(history: Msg[]): Msg[] {
+  const lastToolResultIdx = history.reduce(
+    (acc, m, i) => (m.parts.some((p) => p.type === "tool_result") ? i : acc),
+    -1
+  );
+  const out = history.map((m, mi) => ({
+    ...m,
+    parts: m.parts.map((p) => {
+      if (p.type === "text") {
+        const text = p.text
+          .replace(/```widget\n[\s\S]*?(?:```|$)/g, "[interactive widget was shown here — code omitted]")
+          .replace(/```curriculum\n[\s\S]*?(?:```|$)/g, "[curriculum roadmap shown here — omitted]");
+        return { type: "text" as const, text };
+      }
+      if (p.type === "tool_result" && mi !== lastToolResultIdx && p.text.length > TOOL_RESULT_KEEP)
+        return { ...p, text: p.text.slice(0, TOOL_RESULT_KEEP) + "…[truncated]" };
+      return p;
+    }),
+  }));
+  // drop oldest turns under budget (always keep the most recent turn)
+  let total = out.reduce((n, m) => n + JSON.stringify(m.parts).length, 0);
+  let startIdx = 0;
+  while (total > WIRE_CHAR_BUDGET && startIdx < out.length - 3) {
+    // don't start on an orphan tool_result turn
+    let dropTo = startIdx + 1;
+    if (dropTo < out.length && out[dropTo].parts.some((p) => p.type === "tool_result")) dropTo++;
+    total -= out.slice(startIdx, dropTo).reduce((n, m) => n + JSON.stringify(m.parts).length, 0);
+    startIdx = dropTo;
+  }
+  return out.slice(startIdx);
+}
+
+export async function runTurn(opts: TurnOptions): Promise<TurnOutcome> {
+  const maxIters = opts.maxIterations ?? 6;
+  const { history, cfg, handlers, signal } = opts;
+
+  for (let iter = 0; iter < maxIters; iter++) {
+    if (signal?.aborted) return { stop: "aborted" };
+
+    let streamedText = "";
+    const wrapped: StreamHandlers = {
+      onText: (c) => {
+        streamedText += c;
+        handlers.onText?.(c);
+      },
+      onReasoning: (c) => handlers.onReasoning?.(c),
+      onToolStart: (id, name) => handlers.onToolStart?.(id, name),
+      onToolArgs: (id, p) => handlers.onToolArgs?.(id, p),
+    };
+
+    // sequential by design: each iteration feeds on the previous result
+    const res = await streamChat(cfg, opts.system, compressForWire(history), TOOL_DEFS, wrapped, signal);
+
+    const parts: Msg["parts"] = [];
+    if (streamedText) parts.push({ type: "text", text: streamedText });
+    for (const tc of res.toolCalls)
+      parts.push({ type: "tool_use", id: tc.id, name: tc.name, argsJson: tc.argsJson });
+    history.push({ role: "assistant", parts, meta: { ts: Date.now(), model: cfg.model } });
+
+    if (res.stop === "error") return { stop: "error", error: res.error };
+    if (res.stop === "aborted") return { stop: "aborted" };
+    if (res.stop !== "tool_calls" || res.toolCalls.length === 0) return { stop: res.stop };
+
+    const toolMsg: Msg = { role: "user", parts: [], meta: { ts: Date.now() } };
+    for (const tc of res.toolCalls) {
+      const text = await executeTool(tc, opts.endpoints, opts.onToolStatus);
+      toolMsg.parts.push({ type: "tool_result", tool_use_id: tc.id, text });
+    }
+    history.push(toolMsg);
+    opts.onToolStatus?.({ phase: "idle", label: "" });
+  }
+  return { stop: "error", error: "tool iteration limit reached without final answer" };
+}
+
+export async function executeTool(
+  tc: ToolCall,
+  ep: ToolEndpoints,
+  onStatus?: (s: ToolStatus) => void
+): Promise<string> {
+  const base = ep.apiBase.replace(/\/$/, "");
+  let args: Record<string, unknown> = {};
+  try {
+    args = JSON.parse(tc.argsJson || "{}");
+  } catch {
+    /* malformed args → let the tool report missing params */
+  }
+
+  if (tc.name === "web_search") {
+    const q = typeof args.query === "string" ? args.query : "";
+    if (!q) return "ERROR: web_search needs a query string";
+    onStatus?.({ phase: "searching", label: `Searching: ${q}` });
+    try {
+      const r = await fetch(`${base}/api/search?q=${encodeURIComponent(q)}`);
+      const d = (await r.json()) as {
+        results?: { title: string; url: string; snippet: string }[];
+        error?: string;
+      };
+      if (!r.ok || d.error) return `ERROR: search failed: ${d.error ?? r.status}`;
+      if (!d.results?.length) return "No results found.";
+      return d.results.map((x, i) => `${i + 1}. ${x.title}\n   ${x.url}\n   ${x.snippet}`).join("\n\n");
+    } catch (e) {
+      return `ERROR: search request failed: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  if (tc.name === "fetch_page") {
+    const u = typeof args.url === "string" ? args.url : "";
+    if (!/^https?:\/\//i.test(u)) return "ERROR: fetch_page needs an absolute http(s) url";
+    onStatus?.({ phase: "fetching", label: `Reading: ${u}` });
+    try {
+      const r = await fetch(`${base}/api/fetch?url=${encodeURIComponent(u)}`);
+      const d = (await r.json()) as { title?: string; text?: string; error?: string };
+      if (!r.ok || d.error) return `ERROR: fetch failed: ${d.error ?? r.status}`;
+      return `${d.title ?? ""}\n\n${d.text ?? ""}`.trim();
+    } catch (e) {
+      return `ERROR: fetch request failed: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  return `ERROR: unknown tool ${tc.name}`;
+}

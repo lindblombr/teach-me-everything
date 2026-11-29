@@ -1,0 +1,558 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { parseAssistantBlocks } from "../core/blocks";
+import { buildSystemPrompt, curriculumSummaryText } from "../core/prompt";
+import { runTurn, type ToolStatus } from "../core/tools";
+import type { Curriculum, Msg, Session } from "../core/types";
+import { mergeCurricula, newSession, sessions as sessionStore } from "../core/storage";
+import {
+  getApiKey,
+  loadSettings,
+  modelConfig,
+  PRESETS,
+  saveSettings,
+  setApiKey,
+  type Settings,
+} from "./settings";
+import { renderMarkdown } from "./markdown";
+import { WidgetFrame } from "./WidgetFrame";
+
+type Streaming = { live: string; tool: string } | null;
+
+export default function App() {
+  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [showSettings, setShowSettings] = useState(false);
+  const [list, setList] = useState<Session[]>([]);
+  const [session, setSession] = useState<Session | null>(null);
+  const [streaming, setStreaming] = useState<Streaming>(null);
+  const [error, setError] = useState<string>("");
+  const [input, setInput] = useState("");
+  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 980);
+  const sessionRef = useRef<Session | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickBottom = useRef(true);
+
+  sessionRef.current = session;
+
+  const refreshList = useCallback(async () => setList(await sessionStore.list()), []);
+  useEffect(() => {
+    refreshList();
+  }, [refreshList]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && stickBottom.current) el.scrollTop = el.scrollHeight;
+  }, [session?.msgs.length, streaming, error]);
+
+  const selectSession = async (id: string) => {
+    const s = await sessionStore.load(id);
+    if (s) {
+      absorbCurricula(s, 0);
+      setSession({ ...s });
+    }
+  };
+
+  const send = useCallback(
+    async (text: string, kind: "user" | "confusion" = "user") => {
+      if (streaming) return;
+      if (!settings.model.trim()) {
+        setError("No model configured — open Settings (⚙) and pick an endpoint.");
+        setShowSettings(true);
+        return;
+      }
+      setError("");
+      let s = sessionRef.current ?? newSession(text.slice(0, 46) || "New lesson");
+      if (!sessionRef.current) {
+        s.title = text.replace(/\s+/g, " ").slice(0, 46);
+        setSession(s);
+        sessionRef.current = s;
+      }
+      s.msgs.push({
+        role: "user",
+        parts: [{ type: "text", text }],
+        meta: { ts: Date.now(), kind },
+      });
+      const preRunLen = s.msgs.length;
+      const cfg = await modelConfig(settings);
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      setStreaming({ live: "", tool: "" });
+
+      try {
+        const outcome = await runTurn({
+          cfg,
+          system: buildSystemPrompt({
+            curriculumSummary: curriculumSummaryText(s.curricula),
+          }),
+          history: s.msgs,
+          endpoints: { apiBase: settings.apiBase || location.origin },
+          signal: ctrl.signal,
+          handlers: {
+            onText: (c) =>
+              setStreaming((st) => (st ? { ...st, live: st.live + c } : { live: c, tool: "" })),
+          },
+          onToolStatus: (ts: ToolStatus) =>
+            setStreaming((st) => (st ? { ...st, tool: ts.phase === "idle" ? "" : ts.label } : st)),
+        });
+        if (outcome.error) setError(outcome.error);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        abortRef.current = null;
+        setStreaming(null);
+      }
+
+      // absorb curriculum blocks from freshly appended assistant messages
+      absorbCurricula(s, preRunLen);
+      s.updatedAt = Date.now();
+      s.model = { kind: settings.kind, model: settings.model, baseUrl: settings.baseUrl };
+      await sessionStore.save(s);
+      setSession({ ...s });
+      refreshList();
+    },
+    [settings, streaming, refreshList]
+  );
+
+  const confuse = (m: Msg) => {
+    const snippet = (m.parts.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join(" ") || "").replace(/\s+/g, " ").slice(0, 140);
+    send(
+      `[CONFUSED] I tapped the confusion button here — I'm stuck around: "${snippet}${snippet.length >= 140 ? "…" : ""}"`,
+      "confusion"
+    );
+  };
+
+  const deleteSession = async (id: string) => {
+    await sessionStore.remove(id);
+    if (session?.id === id) {
+      setSession(null);
+      sessionRef.current = null;
+    }
+    refreshList();
+  };
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  };
+
+  const curricula = useMemo(() => Object.values(session?.curricula ?? {}), [session]);
+  const msgs = streaming ? (session?.msgs ?? []).slice(0, 0) : session?.msgs ?? [];
+  const visibleMsgs = session?.msgs ?? [];
+  void msgs; // during streaming we hide nothing (assistant msgs appear as they finalize)
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-mark">🎓</span>
+          <div>
+            <div className="brand-name">Teach Me Everything</div>
+            <div className="brand-sub">guided · multimodal · grounded</div>
+          </div>
+        </div>
+        <button
+          className="btn new-chat"
+          onClick={() => {
+            setSession(null);
+            sessionRef.current = null;
+          }}
+        >
+          + New lesson
+        </button>
+        <div className="session-list">
+          {list.map((s) => (
+            <div
+              key={s.id}
+              className={`session-item ${session?.id === s.id ? "active" : ""}`}
+              onClick={() => selectSession(s.id)}
+            >
+              <div className="session-title">{s.title}</div>
+              <div className="session-meta">
+                {new Date(s.updatedAt).toLocaleDateString()} · {s.model?.model ?? ""}
+              </div>
+              <button
+                className="session-del"
+                title="Delete"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  deleteSession(s.id);
+                }}
+              >
+                ✕
+              </button>
+            </div>
+          ))}
+          {!list.length && <div className="empty-note">No sessions yet — ask to learn anything.</div>}
+        </div>
+        <button className="btn gear" onClick={() => setShowSettings(true)}>
+          ⚙ Model settings
+        </button>
+      </aside>
+
+      <main className="chat">
+        <div className="chat-head">
+          <button className="btn ghost" onClick={() => setPanelOpen((v) => !v)}>
+            {panelOpen ? "⇥ Curriculum" : "⇤ Curriculum"}
+          </button>
+          <div className="model-chip" onClick={() => setShowSettings(true)} title="Model settings">
+            {settings.kind === "anthropic" ? "Anthropic" : "OpenAI-compat"} · {settings.model || "no model"}
+          </div>
+        </div>
+
+        <div className="messages" ref={scrollRef} onScroll={onScroll}>
+          {!visibleMsgs.length && !streaming && (
+            <div className="hero">
+              <h1>What do you want to learn?</h1>
+              <div className="hero-suggestions">
+                <button onClick={() => send("I don't understand this math problem: a right triangle has hypotenuse 13 and one leg 5. Find the other leg. Can you help?")}>
+                  📐 Help me with this math problem
+                </button>
+                <button onClick={() => send("I would love to learn quantum mechanics, but I know next to nothing.")}>
+                  ⚛️ Teach me quantum mechanics from zero
+                </button>
+                <button onClick={() => send("I want to learn how to diagnose and troubleshoot internal combustion engines.")}>
+                  🔧 Diagnose & troubleshoot car engines
+                </button>
+              </div>
+              <p className="hero-note">
+                It never hands you answers — it guides you to produce them. Every visual is a teaching
+                illustration, watermarked, never submission-ready work.
+              </p>
+            </div>
+          )}
+
+          {visibleMsgs.map((m, i) => (
+            <MessageView key={i} m={m} onConfuse={() => confuse(m)} canConfuse={!streaming} />
+          ))}
+
+          {streaming && (
+            <div className="msg assistant">
+              <MessageContent text={streaming.live} />
+              {streaming.tool && <div className="tool-status">⏳ {streaming.tool}</div>}
+              {!streaming.live && !streaming.tool && <div className="tool-status">Thinking…</div>}
+            </div>
+          )}
+
+          {error && <div className="error-banner">⚠ {error}</div>}
+        </div>
+
+        <Composer
+          value={input}
+          onChange={setInput}
+          onSend={() => {
+            const t = input.trim();
+            if (t) {
+              setInput("");
+              send(t);
+            }
+          }}
+          busy={!!streaming}
+          onStop={() => abortRef.current?.abort()}
+        />
+      </main>
+
+      <aside className={`curriculum ${panelOpen ? "" : "closed"}`}>
+        <h2>Curriculum</h2>
+        {!curricula.length && (
+          <div className="empty-note">
+            Your roadmap will appear here after the tutor calibrates your level with a couple of
+            questions.
+          </div>
+        )}
+        {curricula.map((c) => (
+          <CurriculumCard key={c.id} c={c} />
+        ))}
+      </aside>
+
+      {showSettings && (
+        <SettingsModal
+          settings={settings}
+          onClose={() => setShowSettings(false)}
+          onSave={async (s) => {
+            saveSettings(s);
+            setSettings(s);
+            setShowSettings(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ─── message rendering ─────────────────────────────────────────────────────
+
+function absorbCurricula(s: Session, fromIdx: number) {
+  const fresh: Curriculum[] = [];
+  for (const m of s.msgs.slice(fromIdx)) {
+    if (m.role !== "assistant") continue;
+    for (const p of m.parts) {
+      if (p.type !== "text") continue;
+      for (const b of parseAssistantBlocks(p.text))
+        if (b.kind === "curriculum" && b.parsed) fresh.push(b.parsed);
+    }
+  }
+  if (fresh.length) s.curricula = mergeCurricula(s.curricula, fresh);
+}
+
+function MessageView({
+  m,
+  onConfuse,
+  canConfuse,
+}: {
+  m: Msg;
+  onConfuse: () => void;
+  canConfuse: boolean;
+}) {
+  if (m.role === "user") {
+    const isTool = m.parts.every((p) => p.type === "tool_result");
+    if (isTool) return null;
+    const text = m.parts.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("");
+    if (m.meta.kind === "confusion")
+      return (
+        <div className="msg user confusion">
+          <span className="confused-pill">🤔 I'm confused here</span>
+          <span className="confusion-ctx">{text.replace(/^\[CONFUSED\].*?:|^\[CONFUSED\]/, "").slice(0, 120)}</span>
+        </div>
+      );
+    return (
+      <div className="msg user">
+        <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />
+      </div>
+    );
+  }
+
+  const text = m.parts.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("");
+  const tools = m.parts.filter((p) => p.type === "tool_use") as Extract<Msg["parts"][number], { type: "tool_use" }>[];
+
+  return (
+    <div className="msg assistant">
+      {tools.length > 0 && (
+        <div className="tool-chips">
+          {tools.map((t) => (
+            <span key={t.id} className="tool-chip">
+              {t.name === "web_search" ? "🔎 searched the web" : "📄 read a page"}
+            </span>
+          ))}
+        </div>
+      )}
+      <MessageContent text={text} />
+      {text.trim().length > 40 && (
+        <button className="confuse-btn" onClick={onConfuse} disabled={!canConfuse} title="Flag confusion — the tutor will diagnose the gap and build a side-curriculum">
+          🤔 I'm confused
+        </button>
+      )}
+    </div>
+  );
+}
+
+function MessageContent({ text }: { text: string }) {
+  const blocks = useMemo(() => parseAssistantBlocks(text), [text]);
+  return (
+    <>
+      {blocks.map((b, i) => {
+        if (b.kind === "text")
+          return <div key={i} className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(b.content) }} />;
+        if (b.kind === "widget") return <WidgetFrame key={i} block={b} />;
+        if (b.parsed) return <CurriculumChip key={i} c={b.parsed} />;
+        if (b.open) return <div key={i} className="tool-status">🗺️ Updating roadmap…</div>;
+        return null;
+      })}
+    </>
+  );
+}
+
+function CurriculumChip({ c }: { c: Curriculum }) {
+  const done = c.steps.filter((s) => s.status === "done").length;
+  return (
+    <div className="curriculum-chip">
+      🗺️ Roadmap updated — <b>{c.title}</b> · {done}/{c.steps.length} steps done
+    </div>
+  );
+}
+
+const STATUS_ICON: Record<string, string> = { done: "✓", active: "▶", remediation: "◆", todo: "○" };
+
+function CurriculumCard({ c }: { c: Curriculum }) {
+  const done = c.steps.filter((s) => s.status === "done").length;
+  const main = c.steps.filter((s) => !s.parent);
+  const sides = c.steps.filter((s) => s.parent);
+  return (
+    <div className="curr-card">
+      <div className="curr-title">{c.title}</div>
+      {c.learner && <div className="curr-learner">{c.learner}</div>}
+      <div className="curr-progress">
+        <div className="curr-progress-bar" style={{ width: `${(done / Math.max(1, c.steps.length)) * 100}%` }} />
+      </div>
+      <div className="curr-steps">
+        {main.map((s) => (
+          <div key={s.id} className={`curr-step ${s.status}`}>
+            <span className="curr-icon">{STATUS_ICON[s.status]}</span> {s.title}
+            {s.why && <div className="curr-why">{s.why}</div>}
+            {sides
+              .filter((x) => x.parent === s.id)
+              .map((x) => (
+                <div key={x.id} className={`curr-step remediation side`}>
+                  <span className="curr-icon">◆</span> {x.title}
+                </div>
+              ))}
+          </div>
+        ))}
+        {sides.filter((x) => !main.some((s) => s.id === x.parent)).map((x) => (
+          <div key={x.id} className="curr-step remediation">
+            <span className="curr-icon">◆</span> {x.title}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── composer & settings ───────────────────────────────────────────────────
+
+function Composer({
+  value,
+  onChange,
+  onSend,
+  busy,
+  onStop,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  onSend: () => void;
+  busy: boolean;
+  onStop: () => void;
+}) {
+  return (
+    <div className="composer">
+      <textarea
+        rows={Math.min(6, Math.max(1, value.split("\n").length))}
+        placeholder="Ask anything you want to learn…"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            onSend();
+          }
+        }}
+      />
+      {busy ? (
+        <button className="btn stop" onClick={onStop}>
+          ◼ Stop
+        </button>
+      ) : (
+        <button className="btn send" onClick={onSend} disabled={!value.trim()}>
+          ↑
+        </button>
+      )}
+    </div>
+  );
+}
+
+function SettingsModal({
+  settings,
+  onClose,
+  onSave,
+}: {
+  settings: Settings;
+  onClose: () => void;
+  onSave: (s: Settings) => void;
+}) {
+  const [s, setS] = useState<Settings>({ ...settings });
+  const [key, setKey] = useState("");
+  const [keyDirty, setKeyDirty] = useState(false);
+  useEffect(() => {
+    getApiKey(settings).then(setKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const extraText = useMemo(() => JSON.stringify(settings.extraBody ?? {}, null, 0), [settings]);
+  const [extra, setExtra] = useState(extraText);
+
+  return (
+    <div className="modal-bg" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <h2>Model settings</h2>
+        <label>
+          Preset
+          <select
+            onChange={(e) => {
+              const p = PRESETS[e.target.value];
+              if (p) setS({ ...p, temperature: s.temperature, maxTokens: s.maxTokens, extraBody: s.extraBody });
+            }}
+            defaultValue=""
+          >
+            <option value="" disabled>
+              choose…
+            </option>
+            <option value="anthropic">Anthropic (Claude)</option>
+            <option value="openai">OpenAI (ChatGPT)</option>
+            <option value="ollama">Ollama (local)</option>
+            <option value="custom">Custom OpenAI-compatible</option>
+          </select>
+        </label>
+        <label>
+          Wire
+          <select value={s.kind} onChange={(e) => setS({ ...s, kind: e.target.value as Settings["kind"] })}>
+            <option value="anthropic">Anthropic Messages API</option>
+            <option value="openai">OpenAI-compatible Chat Completions</option>
+          </select>
+        </label>
+        <label>
+          Base URL
+          <input value={s.baseUrl} onChange={(e) => setS({ ...s, baseUrl: e.target.value })} placeholder="https://api.openai.com/v1" />
+        </label>
+        <label>
+          Model
+          <input value={s.model} onChange={(e) => setS({ ...s, model: e.target.value })} placeholder="claude-sonnet-4-5 / gpt-4o / qwen3:4b" />
+        </label>
+        <label>
+          API key
+          <input
+            type="password"
+            value={key}
+            onChange={(e) => {
+              setKey(e.target.value);
+              setKeyDirty(true);
+            }}
+            placeholder="stored in this browser's localStorage for now"
+          />
+        </label>
+        <label>
+          Extra request body (JSON)
+          <input value={extra} onChange={(e) => setExtra(e.target.value)} placeholder='{"think": false}' />
+        </label>
+        <label>
+          Search/fetch API base (blank = same origin)
+          <input value={s.apiBase} onChange={(e) => setS({ ...s, apiBase: e.target.value })} placeholder="http://localhost:5199" />
+        </label>
+        <div className="key-warning">
+          🔒 Browser dev build stores keys in localStorage. Native builds (iOS/Android/desktop) use the OS
+          Keychain/Keystore via the SecretStore driver — see docs/ARCHITECTURE.md.
+        </div>
+        <div className="modal-actions">
+          <button className="btn ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            className="btn"
+            onClick={async () => {
+              let extraBody: Record<string, unknown> | undefined;
+              try {
+                const p = JSON.parse(extra || "{}");
+                if (Object.keys(p).length) extraBody = p;
+              } catch {
+                /* ignore malformed, keep previous */
+              }
+              const next = { ...s, extraBody };
+              if (keyDirty) await setApiKey(next, key);
+              onSave(next);
+            }}
+          >
+            Save
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
