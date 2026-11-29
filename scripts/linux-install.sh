@@ -36,9 +36,9 @@ case "$PKG" in
     ;;
   dnf)
     say "dnf: installing build deps (sudo)"
-    need_sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config \
+    need_sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config findutils file \
       webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel \
-      patchelf openssl-devel curl wget
+      patchelf openssl-devel curl wget rpm-build
     ;;
   pacman)
     say "pacman: installing build deps (sudo)"
