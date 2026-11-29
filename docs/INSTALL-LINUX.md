@@ -1,5 +1,11 @@
 # Installing on Linux
 
+**Verified on real hardware** (Fedora 44 Workstation, x86_64, AMD Navi):
+`linux-install.sh` ran end-to-end (deps → rustup → npm ci → 325-crate Rust
+compile → bundles), `dnf` accepted and installed the produced `.rpm`
+(dependency metadata resolves), and the AppImage booted the full
+WebKitGTK web process against host libs with zero errors.
+
 Two ready-made paths. Both produce the same app as macOS (Tauri v2, WebKitGTK).
 
 ## A. One command (build + install on your machine)
