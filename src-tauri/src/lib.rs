@@ -341,18 +341,26 @@ pub fn sec_del(key: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn secret_set(key: String, value: String) -> Result<(), String> {
-    sec_set(&key, &value)
+async fn secret_set(key: String, value: String) -> Result<(), String> {
+    // NEVER on the main thread: a keychain ACL check can block on the security
+    // agent, and a blocked main thread = frozen UI.
+    tauri::async_runtime::spawn_blocking(move || sec_set(&key, &value))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn secret_get(key: String) -> Result<Option<String>, String> {
-    sec_get(&key)
+async fn secret_get(key: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || sec_get(&key))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn secret_del(key: String) -> Result<(), String> {
-    sec_del(&key)
+async fn secret_del(key: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || sec_del(&key))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // ─── entry ─────────────────────────────────────────────────────────────────
