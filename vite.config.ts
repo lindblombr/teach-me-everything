@@ -159,6 +159,19 @@ function tmeDevApi(): Plugin {
         json(res, 502, { error: e instanceof Error ? e.message : String(e) });
       }
     });
+
+    // Dev-only diagnostic pipe: the webview POSTs JSON events (fetch-spy
+    // stacks, repro results) here so an agent can read them straight off
+    // disk. WKWebView console output is invisible to os_log, and
+    // pixel/AX inspection of the app is blocked by TCC. This lives only in
+    // the dev server, so it never ships in a release bundle.
+    server.middlewares.use("/__devlog", async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const fs = await import("node:fs");
+      fs.appendFileSync(".devlog.jsonl", Buffer.concat(chunks).toString("utf8").trim() + "\n");
+      json(res, 200, { ok: true });
+    });
   };
   return {
     name: "tme-dev-api",

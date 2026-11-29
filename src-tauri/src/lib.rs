@@ -3,6 +3,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde::Serialize;
 use std::time::Duration;
+use tauri::Manager;
 
 const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
@@ -511,6 +512,28 @@ async fn secret_del(app: tauri::AppHandle, key: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
+        .setup(|app| {
+            #[cfg(debug_assertions)]
+            {
+                // Debug-only self-report so the dev loop can see what the
+                // window actually loaded and whether the SPA booted — no
+                // pixels, no accessibility tree, no TCC prompts.
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.eval(
+                        "fetch('http://localhost:5199/__devlog',{method:'POST',body:JSON.stringify({tag:'eval',msg:'href='+location.href+' title='+document.title+' isTauri='+('__TAURI_INTERNALS__' in window)+' rootChildren='+(document.getElementById('root')?document.getElementById('root').childElementCount:-1),stack:null})})",
+                    );
+                    // Second report after the SPA has had time to boot.
+                    let w2 = w.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(2500));
+                        let _ = w2.eval(
+                            "fetch('http://localhost:5199/__devlog',{method:'POST',body:JSON.stringify({tag:'eval2',msg:'href='+location.href+' rootChildren='+(document.getElementById('root')?document.getElementById('root').childElementCount:-1)+' bodyLen='+document.body.innerText.length,stack:null})})",
+                        );
+                    });
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             web_search,
             fetch_page,

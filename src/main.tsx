@@ -5,48 +5,73 @@ import { isTauri, tauriSecretStore } from "./app/tauri";
 import { setSecretStore } from "./core/secrets";
 import "./app/styles.css";
 
-/** Wraps the final global fetch. A runaway microtask loop hammering fetch
- *  (the settings-modal freeze signature) gets a loud stack trace into
- *  os_log at 40 calls/3s and is hard-refused past 120/3s so the UI survives. */
+// ── diagnostics (dev-server pipe; silent no-op in release bundles) ─────────
+// POSTs to the Vite middleware /__devlog → .devlog.jsonl on disk. In release
+// (tauri:// origin) the relative URL resolves nowhere and we swallow it.
+function devlog(tag: string, msg: string, stack?: string) {
+  const body = JSON.stringify({ t: Date.now(), tag, msg, stack: stack ?? null });
+  // XHR, not fetch: bypasses the plugin-http swap entirely (same-origin only,
+  // which is exactly the dev-server case). Silent no-op on tauri:// origins.
+  try {
+    if (location.origin.startsWith("http")) {
+      const x = new XMLHttpRequest();
+      x.open("POST", location.origin + "/__devlog");
+      x.send(body);
+    }
+  } catch {
+    /* ignore */
+  }
+  console.error(`[${tag}] ${msg}`);
+}
+
+/**
+ * Wraps the final global fetch. When ?tme-trace=1 every call is logged with
+ * its caller stack. A runaway microtask loop hammering fetch (the
+ * settings-modal freeze signature) gets a stack at 40 calls/3s and is
+ * hard-refused past 120/3s so the UI survives the storm instead of freezing.
+ */
 function installFetchSpy() {
   const real = globalThis.fetch.bind(globalThis);
   const times: number[] = [];
-  let warnedAt = 0;
+  const trace = location.search.includes("tme-trace");
   const urlOf = (i: RequestInfo | URL) =>
     typeof i === "string" ? i : i instanceof URL ? i.href : (i as Request)?.url ?? String(i);
   globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const now = Date.now();
-    times.push(now);
-    while (times.length && now - times[0] > 3000) times.shift();
-    if (times.length === 40 && now - warnedAt > 2000) {
-      warnedAt = now;
-      console.error(
-        `[fetch-spy] ${times.length} fetches in 3s; latest ${urlOf(input)}\n${new Error("spy").stack}`,
-      );
-    }
-    if (times.length > 120) {
-      return Promise.reject(new Error(`[fetch-spy] fetch storm (120/3s) — refused ${urlOf(input)}`));
+    const url = urlOf(input);
+    if (!url.endsWith("/__devlog")) {
+      times.push(now);
+      while (times.length && now - times[0] > 3000) times.shift();
+      if (trace) devlog("fetch", `${times.length}/3s ${url}`, new Error("trace").stack);
+      if (times.length === 40)
+        devlog("fetch-spy", `${times.length} fetches in 3s; latest ${url}`, new Error("spy").stack);
+      if (times.length > 120)
+        return Promise.reject(new Error(`[fetch-spy] fetch storm (120/3s) — refused ${url}`));
     }
     return real(input as RequestInfo, init);
   };
 }
 
-/** Dev-only reproduction hook: tauri dev + ?tme-repro=1 fires the settings
- *  probe against the saved endpoint without any GUI clicking. */
+/**
+ * Dev-only reproduction: ?tme-repro=1 probes the saved endpoint,
+ * ?tme-repro=<url> probes that URL instead. Fires without any GUI clicking.
+ */
 function reproHook() {
   if (!isTauri || !location.search.includes("tme-repro")) return;
   setTimeout(async () => {
     try {
+      const q = new URLSearchParams(location.search).get("tme-repro") ?? "1";
       const [{ listModels }, { loadSettings, getApiKey }] = await Promise.all([
         import("./core/models"),
         import("./app/settings"),
       ]);
       const s = loadSettings();
-      console.error(`[repro] probing ${s.baseUrl} (kind=${s.kind})`);
-      const ids = await listModels({ kind: s.kind, baseUrl: s.baseUrl, apiKey: await getApiKey(s) });
-      console.error(`[repro] ok, ${ids.length} models`);
+      const baseUrl = /^https?:/i.test(q) ? q : s.baseUrl;
+      devlog("repro", `probing ${baseUrl} (kind=${s.kind}, saved=${s.baseUrl})`);
+      const ids = await listModels({ kind: s.kind, baseUrl, apiKey: await getApiKey(s) });
+      devlog("repro", `ok ${ids.length} models: ${ids.slice(0, 3).join(",")}`);
     } catch (e) {
-      console.error(`[repro] threw: ${String(e)}`);
+      devlog("repro", `threw: ${String(e)}`);
     }
   }, 400);
 }
@@ -54,13 +79,31 @@ function reproHook() {
 async function boot() {
   if (isTauri) {
     // WebKit kills plaintext http:// fetches from the tauri:// origin
-    // ("Load failed", no diagnostics). Route ALL fetch traffic through the
-    // Rust HTTP client instead: no mixed-content block, no CORS, no ATS.
+    // ("Load failed", no diagnostics). Route http(s) fetch traffic through
+    // the Rust HTTP client: no mixed-content block, no CORS, no ATS.
+    //
+    // CRITICAL: Tauri's own IPC transport on WKWebView IS a window.fetch to
+    // ipc://… . Handing that to plugin-http recurses (plugin error → IPC →
+    // same global fetch → plugin error → …) and pegs a core at 100% — the
+    // settings-modal freeze. Native fetch stays in front for everything that
+    // isn't an http(s) URL.
+    const nativeFetch = globalThis.fetch.bind(globalThis);
     const http = await import("@tauri-apps/plugin-http");
-    globalThis.fetch = http.fetch as typeof fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : (input as Request).url ?? "";
+      return /^https?:/i.test(url)
+        ? (http.fetch as typeof fetch)(input, init)
+        : nativeFetch(input as RequestInfo, init);
+    }) as typeof fetch;
     setSecretStore(tauriSecretStore());
   }
   installFetchSpy();
+  devlog("boot", `origin=${location.origin} search=${location.search} isTauri=${isTauri}`);
   reproHook();
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
