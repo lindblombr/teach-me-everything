@@ -5,6 +5,7 @@ import { isTauri, tauriSecretStore, tauriTraceSink } from "./app/tauri";
 import { setTraceSink, traceUI } from "./core/trace";
 import { applyStoredScale, bumpFont, installFontShortcuts } from "./app/fontScale";
 import { setSecretStore } from "./core/secrets";
+import "katex/dist/katex.min.css";
 import "./app/styles.css";
 
 // ── diagnostics (dev-server pipe; silent no-op in release bundles) ─────────

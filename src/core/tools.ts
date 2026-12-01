@@ -82,8 +82,11 @@ export function compressForWire(history: Msg[]): Msg[] {
     parts: m.parts.map((p) => {
       if (p.type === "text") {
         const text = p.text
-          .replace(/```widget\n[\s\S]*?(?:```|$)/g, "[interactive widget was shown here — code omitted]")
-          .replace(/```curriculum\n[\s\S]*?(?:```|$)/g, "[curriculum roadmap shown here — omitted]");
+          // Keep the fence structure visible so the model never learns that
+          // widgets "turn into" a plain-text note (it started emitting the old
+          // placeholder INSTEAD of widgets — mimicry of its own history).
+          .replace(/```widget\n[\s\S]*?(?:```|$)/g, "```widget\n<!-- earlier widget source dropped from history to save context: NEVER emit this comment; when a visual helps now, write a fresh complete widget document -->\n```")
+          .replace(/```curriculum\n[\s\S]*?(?:```|$)/g, "```curriculum\n<!-- earlier roadmap dropped from history to save context: NEVER emit this comment; re-emit a full curriculum block when updating the roadmap -->\n```");
         return { type: "text" as const, text };
       }
       if (p.type === "tool_result" && mi !== lastToolResultIdx && p.text.length > TOOL_RESULT_KEEP)
