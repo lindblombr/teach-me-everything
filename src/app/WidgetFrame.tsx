@@ -240,7 +240,8 @@ export const WidgetFrame = memo(function WidgetFrame({
   // transform for free. Fluid widgets (sw ≤ pane) never see a scale.
   const wrapRef = useRef<HTMLDivElement>(null);
   const [wrapW, setWrapW] = useState(0); // live pane content width (RO-driven)
-  const [swNat, setSwNat] = useState(0); // child's reported natural content width
+  const [swNat, setSwNat] = useState(0); // frozen natural content width (see lock below)
+  const swNatRef = useRef(0);
   // The child only speaks when ITS numbers change — a fixed-width box inside a
   // fluid iframe says nothing when the pane shrinks around it. So the parent
   // watches the CONTAINER (the iframe box may be scaled past it) and re-judges
@@ -270,6 +271,7 @@ export const WidgetFrame = memo(function WidgetFrame({
     wideSeenRef.current = false;
     setWideNow(0);
     swRepRef.current = 0;
+    swNatRef.current = 0;
     setSwNat(0);
     if (!isTauri) {
       setChildSrc({ key: srcDoc, doc: srcDoc });
@@ -377,7 +379,21 @@ export const WidgetFrame = memo(function WidgetFrame({
         if (!frame || e.source !== frame.contentWindow) return;
         const cw = frame.clientWidth;
         const isWide = typeof sw === "number" && cw > 0 && sw > cw + 2;
-        if (typeof sw === "number" && sw > 0) { swRepRef.current = sw; setSwNat(Math.round(sw)); }
+        if (typeof sw === "number" && sw > 0) {
+          swRepRef.current = sw;
+          // FREEZE the first sane natural width. Re-widening the iframe on every
+          // report is the width axis of the same feedback trap: widgets whose
+          // layout grows with their viewport (tables especially) re-report a
+          // bigger sw, we widen, they grow again — snowballed to WebKit's
+          // 33,554,425px clamp (2^25) with '✓ self-tested' on the tape because
+          // every measurement is internally consistent until the box breaks
+          // physics. The first claim, made in a neutral box, is the widget's
+          // honest ask; later claims are conditioned on our own widening.
+          if (swNatRef.current === 0 && sw <= 4000) {
+            swNatRef.current = Math.round(sw);
+            setSwNat(swNatRef.current);
+          }
+        }
         setWideNow(isWide ? Math.round(sw as number) : 0); // honesty note tracks width even after locks
         if (h < 80 || h > 4000 || hLock.current) return;
         if (isWide) wideSeenRef.current = true;
