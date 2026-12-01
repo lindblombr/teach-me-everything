@@ -54,20 +54,25 @@ async function ddgLiteSearch(q: string) {
     (m) => stripTags(m[1]).slice(0, 300)
   );
   const out = links
-    .filter((l) => l.href && !l.href.startsWith("/"))
+    .filter((l) => l.href && (!l.href.startsWith("/") || l.href.includes("uddg=") || l.href.includes("uddo=")))
     .map((l, i) => ({
-      // DDG lite wraps URLs in a redirect: /l/?uddo=<base64> or passes through directly
-      url: l.href.includes("uddo=") ? decodeDdg(l.href) : l.href,
+      // DDG lite wraps URLs in a redirect: /l/?uddg=<encoded> (current) or
+      // /l/?uddo=<xor'd b64> (legacy); else passes through directly
+      url: l.href.includes("uddg=") || l.href.includes("uddo=") ? decodeDdg(l.href) : l.href,
       title: l.title,
       snippet: snippets[i] ?? "",
-    }));
+    }))
+    .filter((x) => /^https?:/.test(x.url));
   if (out.length === 0) throw new Error("ddg-lite empty");
   return out.slice(0, 8);
 }
 
 function decodeDdg(href: string): string {
   try {
-    const uddo = new URL(href, "https://lite.duckduckgo.com").searchParams.get("uddo");
+    const u = new URL(href, "https://lite.duckduckgo.com");
+    const uddg = u.searchParams.get("uddg"); // current scheme: plain percent-encoded URL
+    if (uddg) return uddg;
+    const uddo = u.searchParams.get("uddo"); // legacy: xor 0x25 + 3 junk bytes + b64
     if (!uddo) return href;
     const bin = atob(uddo.replace(/ /g, "+"));
     let s = "";

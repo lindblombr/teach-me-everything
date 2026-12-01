@@ -63,13 +63,24 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// DDG lite wraps result URLs in /l/?uddo=<xor'd base64>. Mirror the JS decoder.
+/// DDG lite wraps result URLs in /l/?uddg=<percent-encoded url> (current) or
+/// the older /l/?uddo=<xor'd base64>. Handle both; return href unchanged when
+/// neither param is present.
 fn decode_ddg(href: &str) -> String {
     let original = href.to_string();
     let query = match href.split_once('?') {
         Some((_, q)) => q,
         None => return original,
     };
+    for pair in query.split('&') {
+        if let Some(v) = pair.strip_prefix("uddg=") {
+            let url = percent_decode(v);
+            if url.starts_with("http") {
+                return url;
+            }
+            return original;
+        }
+    }
     for pair in query.split('&') {
         let v = match pair.strip_prefix("uddo=") {
             Some(v) => v,
@@ -107,6 +118,7 @@ async fn ddg_lite_search(query: &str) -> Result<Vec<SearchItem>, String> {
         .send()
         .await
         .map_err(|e| format!("ddg request failed: {e}"))?;
+    let status = resp.status();
     let html = resp.text().await.map_err(|e| e.to_string())?;
 
     let link_re = Regex::new(r#"(?s)<a[^>]*class=['"]result-link['"][^>]*>(.*?)</a>"#).unwrap();
@@ -124,8 +136,17 @@ async fn ddg_lite_search(query: &str) -> Result<Vec<SearchItem>, String> {
             if href.is_empty() {
                 return None;
             }
-            let url = if href.contains("uddo=") {
-                decode_ddg(&href)
+            // DDG wraps real results in protocol-relative redirects:
+            // //duckduckgo.com/l/?uddg=<encoded> — decode those; only bare
+            // '/'-relative hrefs are site chrome. (Was: uddo-only check, so
+            // every uddg result fell into the chrome bucket → search dead.)
+            let url = if href.contains("uddg=") || href.contains("uddo=") {
+                let d = decode_ddg(&href);
+                if d.starts_with("http") {
+                    d
+                } else {
+                    return None;
+                }
             } else if href.starts_with('/') {
                 return None; // site chrome links
             } else {
@@ -153,7 +174,10 @@ async fn ddg_lite_search(query: &str) -> Result<Vec<SearchItem>, String> {
         .take(8)
         .collect();
     if items.is_empty() {
-        return Err("ddg-lite empty".into());
+        // Name the real failure mode on the tape: 202/403/bot pages and
+        // markup drift look identical ("empty") unless status is surfaced.
+        let marker = if html.contains("result-link") { "links-present" } else { "no-markers" };
+        return Err(format!("ddg-lite empty (http {}, {marker}, {}B)", status.as_u16(), html.len()));
     }
     Ok(items)
 }
@@ -175,7 +199,7 @@ struct WikiHit {
 }
 
 async fn wiki_search(query: &str) -> Result<Vec<SearchItem>, String> {
-    let resp: WikiResp = client()
+    let raw: serde_json::Value = client()
         .map_err(|e| e.to_string())?
         .get("https://en.wikipedia.org/w/api.php")
         // Wikimedia throttles generic browser UAs; API policy wants a product UA.
@@ -196,6 +220,15 @@ async fn wiki_search(query: &str) -> Result<Vec<SearchItem>, String> {
         .json()
         .await
         .map_err(|e| e.to_string())?;
+    // Surface API-level errors (bad request, throttle) instead of reporting
+    // a silent-but-legal response as "empty".
+    if let Some(err) = raw.get("error") {
+        let code = err.get("code").and_then(|c| c.as_str()).unwrap_or("error");
+        let info = err.get("info").and_then(|i| i.as_str()).unwrap_or("");
+        return Err(format!("wikipedia api {code}: {info}"));
+    }
+    let resp: WikiResp =
+        serde_json::from_value(raw).map_err(|e| format!("wikipedia parse: {e}"))?;
 
     let items: Vec<SearchItem> = resp
         .query
@@ -940,6 +973,18 @@ mod tests {
     }
 
     #[test]
+    fn ddg_uddg_decode() {
+        // The scheme DDG actually serves since ~2023 (and the reason search
+        // went dead when only uddo was handled): protocol-relative redirect
+        // with a plain percent-encoded uddg param.
+        let href = "//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.cuemath.com%2Falgebra%2Fsolving%2Dlinear%2Dequations%2F&rut=30faa27d";
+        assert_eq!(decode_ddg(href), "https://www.cuemath.com/algebra/solving-linear-equations/");
+        // uddg wins over a garbage uddo in the same href
+        let both = "/l/?uddg=https%3A%2F%2Fx.io%2Fa&uddo=!!";
+        assert_eq!(decode_ddg(both), "https://x.io/a");
+    }
+
+    #[test]
     fn extract_text_basics() {
         let html = r#"<html><head><title>Hi &amp; bye</title><script>var a="<b>";</script></head>
         <body><nav>menu junk</nav><p>Hello&nbsp;<b>world</b></p><footer>links</footer></body></html>"#;
@@ -1032,5 +1077,23 @@ mod tests {
         assert!(dir.join(format!("ui-{}.jsonl", utc_date(secs))).exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod net_probe_tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore]
+    async fn probe_search_engines_live() {
+        let q = "solving linear equations";
+        match ddg_lite_search(q).await {
+            Ok(v) => println!("ddg ok {} items; first={:?}", v.len(), v.first().map(|x| (&x.title, &x.url))),
+            Err(e) => println!("ddg ERR: {e}"),
+        }
+        match wiki_search(q).await {
+            Ok(v) => println!("wiki ok {} items; first={:?}", v.len(), v.first().map(|x| &x.title)),
+            Err(e) => println!("wiki ERR: {e}"),
+        }
     }
 }

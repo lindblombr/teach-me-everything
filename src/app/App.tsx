@@ -81,7 +81,7 @@ export default function App() {
       const preRunLen = s.msgs.length;
       setTraceCtx({
         session: s.id,
-        turn: String(s.msgs[preRunLen - 1]?.meta.ts ?? Date.now()),
+        turn: String(s.msgs[preRunLen - 1]?.meta?.ts ?? Date.now()),
         kind: kind === "confusion" ? "confusion" : "lesson",
       });
       const cfg = await modelConfig(settings);
@@ -470,10 +470,10 @@ export function deriveVisuals(msgs: Msg[]): VisualEntry[] {
     parseAssistantBlocks(text).forEach((b, i) => {
       if (b.kind === "widget" && !b.open && b.content.length > 200)
         out.push({
-          key: `${m.meta.ts}#${i}`,
+          key: `${m.meta?.ts ?? i}#${i}`,
           block: b,
           title: visualTitle(b.content, out.length + 1),
-          ts: m.meta.ts,
+          ts: m.meta?.ts ?? 0,
         });
     });
   }
@@ -518,10 +518,10 @@ function MessageView({
   onOpenVisual?: (key: string) => void;
 }) {
   if (m.role === "user") {
-    const isTool = m.parts.every((p) => p.type === "tool_result");
+    const isTool = (m.parts ?? []).every((p) => p.type === "tool_result");
     if (isTool) return null;
     const text = m.parts.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("");
-    if (m.meta.kind === "confusion")
+    if (m.meta?.kind === "confusion")
       return (
         <div className="msg user confusion">
           <span className="confused-pill">🤔 I'm confused here</span>
@@ -549,7 +549,7 @@ function MessageView({
           ))}
         </div>
       )}
-      <MessageContent text={text} traceId={String(m.meta.ts)} onOpenVisual={onOpenVisual} />
+      <MessageContent text={text} traceId={String(m.meta?.ts ?? 0)} onOpenVisual={onOpenVisual} />
       {text.trim().length > 40 && (
         <button className="confuse-btn" onClick={onConfuse} disabled={!canConfuse} title="Flag confusion — the tutor will diagnose the gap and build a side-curriculum">
           🤔 I'm confused
