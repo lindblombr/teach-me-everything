@@ -403,7 +403,7 @@ export default function App() {
           )}
         </div>
         {activeEntry ? (
-          <WidgetFrame key={activeEntry.key} block={activeEntry.block} traceId={`pane:${activeEntry.key}`} />
+          <WidgetFrame key={activeEntry.key} block={activeEntry.block} traceId={`pane:${activeEntry.key}`} fit="pane" />
         ) : (
           <div className="empty-note">
             Interactive visuals will appear here — simulations, sliders, diagrams you can poke — as

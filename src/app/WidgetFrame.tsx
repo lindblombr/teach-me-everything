@@ -45,11 +45,12 @@ const SMOKE_SCRIPT = `
   /* autofit: report natural content height so the embedder sizes the iframe to
      the widget instead of forcing inner scrolling (4px dead-band + child-side
      memory stops vh-layout resize oscillation) */
-  var lastH=-1;
+  var lastH=-1,lastSW=-1;
   function reportH(){try{
     var d=document.documentElement,b=document.body;
     var h=Math.max(d?d.scrollHeight:0,d?d.offsetHeight:0,b?b.scrollHeight:0,b?b.offsetHeight:0);
-    if(h>0&&Math.abs(h-lastH)>=4){lastH=h;parent.postMessage({__tmeHeight:h,__tmeScrollW:Math.max(d?d.scrollWidth:0,b?b.scrollWidth:0)},"*");}
+    var sw=Math.max(d?d.scrollWidth:0,b?b.scrollWidth:0);
+    if(h>0&&(Math.abs(h-lastH)>=4||Math.abs(sw-lastSW)>=4)){lastH=h;lastSW=sw;parent.postMessage({__tmeHeight:h,__tmeScrollW:sw},"*");}
   }catch(e){}}
   reportH();
   addEventListener("load",reportH);
@@ -158,11 +159,11 @@ export function wrap(html: string): string {
 <style id="tme-wm-style">
   #tme-wm{position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important;
     background:repeating-linear-gradient(135deg,transparent 0 340px,rgba(140,150,170,.06) 340px 341px);}
-  #tme-wm-badge{position:fixed!important;right:8px!important;bottom:8px!important;z-index:2147483647!important;
-    pointer-events:none!important;font:600 10px/1.4 system-ui,sans-serif!important;letter-spacing:.09em!important;
-    text-transform:uppercase!important;color:rgba(160,170,190,.75)!important;
-    background:rgba(10,14,22,.72)!important;border:1px solid rgba(160,170,190,.25)!important;
-    padding:4px 8px!important;border-radius:6px!important;max-width:60%!important;text-align:right!important;}
+  #tme-wm-badge{position:fixed!important;right:8px!important;top:8px!important;z-index:2147483647!important;
+    pointer-events:none!important;font:600 9px/1.4 system-ui,sans-serif!important;letter-spacing:.09em!important;
+    text-transform:uppercase!important;color:rgba(160,170,190,.6)!important;
+    background:rgba(10,14,22,.55)!important;border:1px solid rgba(160,170,190,.2)!important;
+    padding:3px 7px!important;border-radius:6px!important;max-width:46%!important;text-align:right!important;}
 </style>
 <script>
 (function(){
@@ -200,10 +201,14 @@ export const WidgetFrame = memo(function WidgetFrame({
   block,
   traceId = "w?",
   fix = fixWidget,
+  fit = "chat",
 }: {
   block: Extract<Block, { kind: "widget" }>;
   traceId?: string;
   fix?: (html: string, issues: string[]) => Promise<string | null>;
+  /** Where this frame lives: "pane" may settle a viewport-chasing widget to the
+   *  viewport height (self-consistent there); "chat" must stay compact. */
+  fit?: "chat" | "pane";
 }) {
   const [html, setHtml] = useState(block.content);
   const [status, setStatus] = useState<Status>({ s: "checking" });
@@ -234,7 +239,23 @@ export const WidgetFrame = memo(function WidgetFrame({
   const hApplied = useRef(0);
   const hFirst = useRef(-1);
   const autofitTraced = useRef(false);
+  const wideSeenRef = useRef(false); // any parent-side wide observation this document
+  const [wideNow, setWideNow] = useState(0); // px content wants, right now (0 = fits)
+  const swRepRef = useRef(0); // latest child-reported content width
   const [childSrc, setChildSrc] = useState<{ key: string; url?: string; doc?: string } | null>(null);
+  // The child only speaks when ITS numbers change — a fixed-width box inside a
+  // fluid iframe says nothing when the pane shrinks around it. So the parent
+  // watches the frame itself and re-judges width against the last report.
+  useEffect(() => {
+    const f = iframeRef.current;
+    if (!f || !window.ResizeObserver) return;
+    const ro = new ResizeObserver(() => {
+      const cw = f.clientWidth;
+      if (swRepRef.current > 0 && cw > 0) setWideNow(swRepRef.current > cw + 2 ? swRepRef.current : 0);
+    });
+    ro.observe(f);
+    return () => ro.disconnect();
+  }, [childSrc?.key]);
   useEffect(() => {
     setFrameH(null); // new document → new natural height
     hLock.current = false;
@@ -242,6 +263,9 @@ export const WidgetFrame = memo(function WidgetFrame({
     hApplied.current = 0;
     hFirst.current = -1;
     autofitTraced.current = false;
+    wideSeenRef.current = false;
+    setWideNow(0);
+    swRepRef.current = 0;
     if (!isTauri) {
       setChildSrc({ key: srcDoc, doc: srcDoc });
       return;
@@ -345,15 +369,37 @@ export const WidgetFrame = memo(function WidgetFrame({
         const frame = iframeRef.current;
         const h = (e.data as { __tmeHeight: number }).__tmeHeight;
         const sw = (e.data as { __tmeScrollW?: unknown }).__tmeScrollW;
-        if (!frame || e.source !== frame.contentWindow || h < 80 || h > 4000 || hLock.current) return;
+        if (!frame || e.source !== frame.contentWindow) return;
+        const cw = frame.clientWidth;
+        const isWide = typeof sw === "number" && cw > 0 && sw > cw + 2;
+        if (typeof sw === "number" && sw > 0) swRepRef.current = sw;
+        setWideNow(isWide ? Math.round(sw as number) : 0); // honesty note tracks width even after locks
+        if (h < 80 || h > 4000 || hLock.current) return;
+        if (isWide) wideSeenRef.current = true;
+        // Discriminator: honest content OVERSHOOTS the frame we last gave it;
+        // viewport-following content keeps reporting heights that merely FIT
+        // the frame we just gave it (h ≈ clientHeight), forever. Only those
+        // anchor-climbs count toward the lock — natural font/svg settle ticks
+        // (which overshoot) reset the counter. (Was: any +4px climb counted;
+        // a fluid widget's honest settling got snapped to 475px → inner v-
+        // scrollbar → WebKit's 15px bar stole width → phantom h-scrollbar.)
+        const overshoots = h > frame.clientHeight + 4;
         if (h >= hApplied.current + 4) {
-          hClimb.current += 1;
+          hClimb.current = overshoots ? 0 : hClimb.current + 1;
           if (hClimb.current >= 6) {
-            hLock.current = true; // viewport-locked content: stop chasing it
-            const back = Math.max(80, hFirst.current); // snap back to the compact measurement
-            hApplied.current = back;
-            setFrameH(back + 2);
-            traceUI({ ev: "widget", stage: "height_lock", traceId, h: back, chased_to: h });
+            hLock.current = true; // viewport-following content: stop chasing it
+            let settle: number;
+            if (fit === "pane") {
+              // content tracks the viewport → hand it the pane's visible
+              // height; it fits itself by definition, no inner scrolling.
+              const top = frame.getBoundingClientRect().top;
+              settle = Math.max(hApplied.current, Math.min(3600, Math.round(innerHeight - top - 14)));
+            } else {
+              settle = Math.max(80, hFirst.current); // chat: freeze compact
+            }
+            hApplied.current = settle;
+            setFrameH(settle + 2);
+            traceUI({ ev: "widget", stage: "height_lock", traceId, fit, h: settle, chased_to: h });
             return;
           }
         } else {
@@ -367,7 +413,7 @@ export const WidgetFrame = memo(function WidgetFrame({
           traceUI({
             ev: "widget", stage: "autofit", traceId, h,
             sw: typeof sw === "number" ? sw : undefined,
-            wide: typeof sw === "number" && frame.clientWidth > 0 && sw > frame.clientWidth + 2,
+            wide: isWide,
           });
         }
         return;
@@ -385,7 +431,10 @@ export const WidgetFrame = memo(function WidgetFrame({
       }
       if (status.s !== "checking") return;
       const report = e.data as { __tmeSmoke: SmokeReport };
-      const why = evaluateSmoke(report.__tmeSmoke);
+      // A parent-side wide observation (autofit report) is evidence too: the
+      // child may measure itself "fitting" while the frame it grew inside has
+      // a vertical scrollbar eating width — the overflow is real regardless.
+      const why = evaluateSmoke({ ...report.__tmeSmoke, wide: report.__tmeSmoke.wide || wideSeenRef.current });
       traceUI({ ev: "widget", stage: "smoke", traceId, why, report: report.__tmeSmoke });
       if (why.length === 0) {
         traceUI({ ev: "widget", stage: "pass", traceId });
@@ -441,6 +490,12 @@ export const WidgetFrame = memo(function WidgetFrame({
         <div className="widget-fail-note">
           This widget didn’t pass the app’s self-test. Hover the badge for details — the tutor can
           also just explain this one with words; ask away.
+        </div>
+      )}
+      {status.s === "pass" && wideNow > 0 && (
+        <div className="widget-wide-note">
+          This visual wants ~{wideNow}px but the pane is narrower — drag the divider right and it’ll
+          fit; or ask the tutor for a slimmer version.
         </div>
       )}
       {childSrc && (
