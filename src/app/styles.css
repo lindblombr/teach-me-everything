@@ -22,7 +22,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.12); border-radius: 5px; }
 
-.app { display: grid; grid-template-columns: var(--sw, 250px) 5px minmax(0, 1fr) var(--rw, 460px); height: 100%; }
+.app { display: grid; grid-template-columns: var(--sw, 250px) 5px minmax(0, 1fr) var(--rr, 5px) var(--rw, 460px); grid-template-rows: minmax(0, 1fr); height: 100%; }
 .resizer { cursor: col-resize; background: transparent; transition: background .15s; }
 .resizer:hover, .resizer:active { background: rgba(89, 208, 200, .35); }
 .resizer.hidden { pointer-events: none; }

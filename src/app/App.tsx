@@ -225,7 +225,7 @@ export default function App() {
   return (
     <div
       className="app"
-      style={{ "--sw": `${layout.sw}px`, "--rw": panelOpen ? `${layout.rw}px` : "0px" } as CSSProperties}
+      style={{ "--sw": `${layout.sw}px`, "--rw": panelOpen ? `${layout.rw}px` : "0px", "--rr": panelOpen ? "5px" : "0px" } as CSSProperties}
     >
       <aside className="sidebar">
         <div className="brand">
