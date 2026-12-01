@@ -28,6 +28,7 @@ const MAX_FIX_ROUNDS = 2;
  */
 const SMOKE_SCRIPT = `
 (function(){
+  try{parent.postMessage({__tmeProbe:1,at:Date.now()},"*");}catch(e){} /* channel probe: no timers, no DOM — if THIS doesn't reach the parent, the message channel itself is the failure */
   var R={errors:[],controls:0,checked:0,mutations:0,canvas:false,animating:false,canvasResponded:false,instructions:false,completed:false};
   window.addEventListener('error',function(e){if(R.errors.length<3)R.errors.push(String(e.message||'error').slice(0,160));});
   window.addEventListener('unhandledrejection',function(e){if(R.errors.length<3)R.errors.push('promise: '+String(e.reason).slice(0,140));});
@@ -260,6 +261,10 @@ export const WidgetFrame = memo(function WidgetFrame({
   // Smoke results from the (possibly re-mounted) iframe.
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
+      if (e.data && (e.data as { __tmeProbe?: unknown }).__tmeProbe === 1) {
+        traceUI({ ev: "widget", stage: "child_hello", traceId });
+        return;
+      }
       if (!e.data || (e.data as { __tmeSmoke?: unknown }).__tmeSmoke === undefined) return;
       const frame = iframeRef.current;
       if (!frame || e.source !== frame.contentWindow) {
@@ -338,6 +343,9 @@ export const WidgetFrame = memo(function WidgetFrame({
         sandbox="allow-scripts"
         srcDoc={srcDoc}
         className="widget-iframe"
+        onLoad={() => {
+          if (status.s === "checking") traceUI({ ev: "widget", stage: "iframe_load", traceId });
+        }}
       />
     </div>
   );
