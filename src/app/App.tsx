@@ -180,6 +180,26 @@ export default function App() {
     }
   }, [visuals, session]);
 
+  // Widgets are numbered globally in the pane (select shows "n. title"); the
+  // chat card must show the SAME n. Count per-message with deriveVisuals'
+  // exact rule (closed, >200 chars) so card numbers and pane numbers agree.
+  const widgetBases = useMemo(() => {
+    const bases: number[] = [];
+    let n = 0;
+    for (const m of session?.msgs ?? []) {
+      bases.push(n);
+      if (m.role !== "assistant") continue;
+      const text = m.parts
+        .filter((p) => p.type === "text")
+        .map((p) => (p as { text: string }).text)
+        .join("");
+      n += parseAssistantBlocks(text).filter(
+        (b) => b.kind === "widget" && !b.open && b.content.length > 200
+      ).length;
+    }
+    return bases;
+  }, [session]);
+
   const activeIdx = visuals.findIndex((v) => v.key === activeVisual);
   const activeEntry = activeIdx >= 0 ? visuals[activeIdx] : null;
   const openVisual = useCallback((key: string) => {
@@ -317,7 +337,7 @@ export default function App() {
           )}
 
           {visibleMsgs.map((m, i) => (
-            <MessageView key={i} m={m} onConfuse={() => confuse(m)} canConfuse={!streaming} onOpenVisual={openVisual} />
+            <MessageView key={i} m={m} onConfuse={() => confuse(m)} canConfuse={!streaming} onOpenVisual={openVisual} ordinalBase={widgetBases[i] ?? 0} />
           ))}
 
           {streaming && (
@@ -448,13 +468,13 @@ export type VisualEntry = {
   ts: number;
 };
 
-export function visualTitle(html: string, n: number): string {
+export function visualTitle(html: string, _n?: number): string {
   const raw =
     /<title[^>]*>([^<]{2,})<\/title>/i.exec(html)?.[1] ??
     /<h1[^>]*>([\s\S]{2,400}?)<\/h1>/i.exec(html)?.[1] ??
     "";
   const clean = raw.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim().slice(0, 64);
-  return clean || `Visual ${n}`;
+  return clean || "untitled visual";
 }
 
 export function deriveVisuals(msgs: Msg[]): VisualEntry[] {
@@ -509,11 +529,13 @@ function MessageView({
   onConfuse,
   canConfuse,
   onOpenVisual,
+  ordinalBase = 0,
 }: {
   m: Msg;
   onConfuse: () => void;
   canConfuse: boolean;
   onOpenVisual?: (key: string) => void;
+  ordinalBase?: number;
 }) {
   if (m.role === "user") {
     const isTool = (m.parts ?? []).every((p) => p.type === "tool_result");
@@ -547,7 +569,7 @@ function MessageView({
           ))}
         </div>
       )}
-      <MessageContent text={text} traceId={String(m.meta?.ts ?? 0)} onOpenVisual={onOpenVisual} />
+      <MessageContent text={text} traceId={String(m.meta?.ts ?? 0)} onOpenVisual={onOpenVisual} ordinalBase={ordinalBase} />
       {text.trim().length > 40 && (
         <button className="confuse-btn" onClick={onConfuse} disabled={!canConfuse} title="Flag confusion — the tutor will diagnose the gap and build a side-curriculum">
           🤔 I'm confused
@@ -561,12 +583,15 @@ function MessageContent({
   text,
   traceId = "stream",
   onOpenVisual,
+  ordinalBase = 0,
 }: {
   text: string;
   traceId?: string;
   onOpenVisual?: (key: string) => void;
+  ordinalBase?: number;
 }) {
   const blocks = useMemo(() => parseAssistantBlocks(text), [text]);
+  let widgetSeen = 0;
   return (
     <>
       {blocks.map((b, i) => {
@@ -581,10 +606,21 @@ function MessageContent({
               </div>
             );
           const key = `${traceId}#${i}`;
+          if (b.content.length <= 200)
+            // A fence that arrived empty (e.g. the model echoed a history
+            // placeholder). The pane skips these by the same rule — showing a
+            // card that opens nothing is worse than admitting it.
+            return (
+              <div key={i} className="tool-status">
+                ⚠️ That visual came out empty — ask for a fresh version.
+              </div>
+            );
+          const ord = ordinalBase + (widgetSeen += 1);
+          const title = visualTitle(b.content, ord);
           return (
             <button key={i} className="visual-card" onClick={() => onOpenVisual?.(key)}>
-              🎛 <strong>Interactive visual:</strong> {visualTitle(b.content, i + 1)}
-              <span className="visual-card-go">Open in Interactive Visuals →</span>
+              🎛 <strong>Visual {ord}:</strong> {title}
+              <span className="visual-card-go">Open →</span>
             </button>
           );
         }

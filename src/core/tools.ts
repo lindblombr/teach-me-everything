@@ -73,20 +73,43 @@ const WIRE_CHAR_BUDGET = 26000;
 const TOOL_RESULT_KEEP = 1400;
 
 export function compressForWire(history: Msg[]): Msg[] {
+  // Tape-proven failure of the previous policy (stub-everything INSIDE the
+  // fence): the model pattern-matched the stub and re-emitted
+  //   ```widget\n<!-- earlier widget source dropped… -->\n```
+  // verbatim into live turns twice, producing empty "Visual 4" ghost widgets.
+  // A fenced region in history must contain a COMPLETE document or not exist:
+  // the most recent widget and curriculum blocks stay intact (a live example
+  // teaches the format better than any comment), everything older loses the
+  // fence entirely and becomes an outside-fence plain-text note that carries
+  // nothing copyable as a widget body.
+  let lastWidgetPart = -1, lastCurrPart = -1, partIdx = -1;
+  for (const m of history)
+    for (const p of m.parts) {
+      partIdx++;
+      if (p.type === "text") {
+        if (p.text.includes("```widget")) lastWidgetPart = partIdx;
+        if (p.text.includes("```curriculum")) lastCurrPart = partIdx;
+      }
+    }
+  const WIDGET_NOTE =
+    "[An interactive visual was shown here earlier. Its code was dropped from this history to save space — there is nothing here to copy. When a visual helps now, write a brand-new complete HTML document inside a widget fence (three backticks + widget).]";
+  const CURR_NOTE =
+    "[A curriculum roadmap block was emitted here earlier; its data was dropped to save space. When you update the roadmap, emit a fresh complete curriculum block (three backticks + curriculum) with the full current state.]";
   const lastToolResultIdx = history.reduce(
     (acc, m, i) => (m.parts.some((p) => p.type === "tool_result") ? i : acc),
     -1
   );
+  let myPart = -1;
   const out = history.map((m, mi) => ({
     ...m,
     parts: m.parts.map((p) => {
       if (p.type === "text") {
-        const text = p.text
-          // Keep the fence structure visible so the model never learns that
-          // widgets "turn into" a plain-text note (it started emitting the old
-          // placeholder INSTEAD of widgets — mimicry of its own history).
-          .replace(/```widget\n[\s\S]*?(?:```|$)/g, "```widget\n<!-- earlier widget source dropped from history to save context: NEVER emit this comment; when a visual helps now, write a fresh complete widget document -->\n```")
-          .replace(/```curriculum\n[\s\S]*?(?:```|$)/g, "```curriculum\n<!-- earlier roadmap dropped from history to save context: NEVER emit this comment; re-emit a full curriculum block when updating the roadmap -->\n```");
+        myPart++;
+        let text = p.text;
+        if (myPart !== lastWidgetPart)
+          text = text.replace(/\n?```widget\n[\s\S]*?(?:```\n?|$)/g, "\n" + WIDGET_NOTE + "\n");
+        if (myPart !== lastCurrPart)
+          text = text.replace(/\n?```curriculum\n[\s\S]*?(?:```\n?|$)/g, "\n" + CURR_NOTE + "\n");
         return { type: "text" as const, text };
       }
       if (p.type === "tool_result" && mi !== lastToolResultIdx && p.text.length > TOOL_RESULT_KEEP)
