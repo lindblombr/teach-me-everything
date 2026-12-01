@@ -22,8 +22,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.12); border-radius: 5px; }
 
-.app { display: grid; grid-template-columns: 250px 1fr 300px; height: 100%; }
-.app:has(.curriculum.closed) { grid-template-columns: 250px 1fr 0; }
+.app { display: grid; grid-template-columns: var(--sw, 250px) 5px minmax(0, 1fr) var(--rw, 460px); height: 100%; }
+.resizer { cursor: col-resize; background: transparent; transition: background .15s; }
+.resizer:hover, .resizer:active { background: rgba(89, 208, 200, .35); }
+.resizer.hidden { pointer-events: none; }
 
 /* ── sidebar ── */
 .sidebar {
@@ -181,6 +183,40 @@ button { font: inherit; color: inherit; cursor: pointer; }
   border: 1px solid rgba(89,208,200,.22); border-radius: 10px; padding: 7px 12px; margin: 8px 0;
 }
 
+/* ── interactive visuals pane ── */
+.visuals-head { margin-bottom: 12px; padding: 4px; margin: -4px; border-radius: 10px; }
+.visuals-head.flash { animation: visuals-flash 1.8s ease; }
+@keyframes visuals-flash {
+  0%, 55% { background: rgba(89, 208, 200, .16); box-shadow: 0 0 0 1px rgba(89, 208, 200, .45); }
+  100% { background: transparent; box-shadow: none; }
+}
+.visuals-nav { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.visual-btn {
+  width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--panel-2); color: var(--fg); cursor: pointer; font-size: 11px; flex: none;
+}
+.visual-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-2); }
+.visual-btn:disabled { opacity: .3; cursor: default; }
+.visual-select {
+  flex: 1; min-width: 0; height: 26px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--panel-2); color: var(--fg); font: inherit; font-size: 12.5px; padding: 0 6px;
+  outline: none; text-overflow: ellipsis;
+}
+.visual-select:focus { border-color: var(--accent); }
+.visuals-count { font-size: 11.5px; color: var(--fg-dim); flex: none; }
+.pane-h2-late { margin-top: 22px !important; padding-top: 14px; border-top: 1px solid var(--border); }
+.right-pane .widget-frame { margin: 0 0 8px; }
+
+.visual-card {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; width: 100%; text-align: left;
+  font: inherit; font-size: 13.5px; color: var(--fg); cursor: pointer;
+  background: rgba(89,208,200,.06); border: 1px dashed rgba(89,208,200,.4);
+  border-radius: var(--radius); padding: 10px 14px; margin: 8px 0;
+}
+.visual-card:hover { border-style: solid; background: rgba(89,208,200,.1); }
+.visual-card-go { margin-left: auto; font-size: 12px; color: var(--accent-2); }
+.visual-card.building { cursor: default; color: var(--fg-dim); border-style: solid; }
+
 /* ── composer ── */
 .composer {
   display: flex; gap: 10px; align-items: flex-end;
@@ -217,8 +253,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 @media (max-width: 980px) {
   .app, .app:has(.curriculum.closed) { grid-template-columns: 1fr; }
+  .resizer { display: none; }
   .sidebar { position: fixed; left: -260px; top: 0; bottom: 0; width: 250px; z-index: 40; transition: left .2s; }
-  .curriculum { position: fixed; right: 0; top: 0; bottom: 0; width: 300px; z-index: 40; }
+  .curriculum { position: fixed; right: 0; top: 0; bottom: 0; width: min(92vw, 480px); z-index: 40; }
   .curriculum.closed { display: none; }
 }
 

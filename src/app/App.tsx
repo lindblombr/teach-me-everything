@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, PointerEvent as RPointerEvent } from "react";
 import { parseAssistantBlocks } from "../core/blocks";
+import type { Block } from "../core/blocks";
 import { buildSystemPrompt, curriculumSummaryText } from "../core/prompt";
 import { listModels } from "../core/models";
 import { runTurn, type ToolStatus } from "../core/tools";
@@ -148,12 +150,82 @@ export default function App() {
   };
 
   const curricula = useMemo(() => Object.values(session?.curricula ?? {}), [session]);
+
+  // ── Interactive Visuals pane state ──
+  const visuals = useMemo(() => deriveVisuals(session?.msgs ?? []), [session]);
+  const [activeVisual, setActiveVisual] = useState<string | null>(null);
+  const activeVisualRef = useRef<string | null>(null);
+  activeVisualRef.current = activeVisual;
+  const [visualFlash, setVisualFlash] = useState(false);
+  const visualCounts = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    if (!session) {
+      setActiveVisual(null);
+      return;
+    }
+    const last = visuals.length ? visuals[visuals.length - 1] : null;
+    const prev = visualCounts.current[session.id];
+    visualCounts.current[session.id] = visuals.length;
+    if (prev === undefined) {
+      setActiveVisual(last ? last.key : null); // opening a session → newest visual
+    } else if (visuals.length > prev) {
+      setActiveVisual(last ? last.key : null); // new widget → replaces the view
+      setPanelOpen(true);
+      setVisualFlash(true);
+      window.setTimeout(() => setVisualFlash(false), 1800);
+    } else if (!last || !visuals.some((v) => v.key === activeVisualRef.current)) {
+      setActiveVisual(last ? last.key : null);
+    }
+  }, [visuals, session]);
+
+  const activeIdx = visuals.findIndex((v) => v.key === activeVisual);
+  const activeEntry = activeIdx >= 0 ? visuals[activeIdx] : null;
+  const openVisual = useCallback((key: string) => {
+    setActiveVisual(key);
+    setPanelOpen(true);
+    setVisualFlash(true);
+    window.setTimeout(() => setVisualFlash(false), 900);
+  }, []);
+
+  // ── resizable panes ──
+  const [layout, setLayout] = useState(loadLayout);
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const startDrag = (side: "sw" | "rw") => (e: RPointerEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const start = layoutRef.current[side];
+    let lastV: number | null = null; // closure truth — avoids racing React's flush on fast drags
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const v = side === "sw" ? clampN(start + dx, 180, 420) : clampN(start - dx, 340, 820);
+      lastV = v;
+      setLayout((l) => ({ ...l, [side]: v }));
+    };
+    const up = () => {
+      document.removeEventListener("pointermove", move);
+      const final = { ...layoutRef.current, ...(lastV !== null ? { [side]: lastV } : {}) };
+      setLayout(final);
+      try {
+        localStorage.setItem("tme.layout.v1", JSON.stringify(final));
+      } catch {
+        /* private mode */
+      }
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up, { once: true });
+  };
+
   const msgs = streaming ? (session?.msgs ?? []).slice(0, 0) : session?.msgs ?? [];
   const visibleMsgs = session?.msgs ?? [];
   void msgs; // during streaming we hide nothing (assistant msgs appear as they finalize)
 
   return (
-    <div className="app">
+    <div
+      className="app"
+      style={{ "--sw": `${layout.sw}px`, "--rw": panelOpen ? `${layout.rw}px` : "0px" } as CSSProperties}
+    >
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark">🎓</span>
@@ -201,6 +273,8 @@ export default function App() {
         </button>
       </aside>
 
+      <div className="resizer" onPointerDown={startDrag("sw")} title="Drag to resize sessions list" />
+
       <main className="chat">
         <div className="chat-head">
           <button className="btn ghost" onClick={() => setPanelOpen((v) => !v)}>
@@ -234,7 +308,7 @@ export default function App() {
           )}
 
           {visibleMsgs.map((m, i) => (
-            <MessageView key={i} m={m} onConfuse={() => confuse(m)} canConfuse={!streaming} />
+            <MessageView key={i} m={m} onConfuse={() => confuse(m)} canConfuse={!streaming} onOpenVisual={openVisual} />
           ))}
 
           {streaming && (
@@ -263,8 +337,60 @@ export default function App() {
         />
       </main>
 
-      <aside className={`curriculum ${panelOpen ? "" : "closed"}`}>
-        <h2>Curriculum</h2>
+      <div
+        className={`resizer right ${panelOpen ? "" : "hidden"}`}
+        onPointerDown={startDrag("rw")}
+        title="Drag to resize the visuals pane"
+      />
+
+      <aside className={`curriculum right-pane ${panelOpen ? "" : "closed"}`}>
+        <div className={`visuals-head${visualFlash ? " flash" : ""}`}>
+          <h2>Interactive Visuals</h2>
+          {visuals.length > 0 && (
+            <div className="visuals-nav">
+              <button
+                className="visual-btn"
+                onClick={() => openVisual(visuals[activeIdx - 1].key)}
+                disabled={activeIdx <= 0}
+                title="Previous visual"
+              >
+                ◀
+              </button>
+              <select
+                className="visual-select"
+                value={activeVisual ?? ""}
+                onChange={(e) => openVisual(e.target.value)}
+                title="Jump to a visual"
+              >
+                {visuals.map((v, n) => (
+                  <option key={v.key} value={v.key}>
+                    {n + 1}. {v.title}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="visual-btn"
+                onClick={() => openVisual(visuals[activeIdx + 1].key)}
+                disabled={activeIdx < 0 || activeIdx >= visuals.length - 1}
+                title="Next visual"
+              >
+                ▶
+              </button>
+              <span className="visuals-count">
+                {activeIdx + 1}/{visuals.length}
+              </span>
+            </div>
+          )}
+        </div>
+        {activeEntry ? (
+          <WidgetFrame key={activeEntry.key} block={activeEntry.block} traceId={`pane:${activeEntry.key}`} />
+        ) : (
+          <div className="empty-note">
+            Interactive visuals will appear here — simulations, sliders, diagrams you can poke — as
+            soon as a lesson gets visual.
+          </div>
+        )}
+        <h2 className="pane-h2-late">Curriculum</h2>
         {!curricula.length && (
           <div className="empty-note">
             Your roadmap will appear here after the tutor calibrates your level with a couple of
@@ -291,6 +417,60 @@ export default function App() {
   );
 }
 
+// ─── interactive visuals gallery ───────────────────────────────────────────
+// Finished ```widget blocks are no longer painted inline: each becomes an
+// entry in the right-hand "Interactive Visuals" pane. New widgets replace the
+// view; learners page back through older ones. Keys must match MessageContent
+// traceId#${blockIndex} so chat cards and pane entries address the same item.
+
+export type VisualEntry = {
+  key: string;
+  block: Extract<Block, { kind: "widget" }>;
+  title: string;
+  ts: number;
+};
+
+export function visualTitle(html: string, n: number): string {
+  const raw =
+    /<title[^>]*>([^<]{2,})<\/title>/i.exec(html)?.[1] ??
+    /<h1[^>]*>([\s\S]{2,400}?)<\/h1>/i.exec(html)?.[1] ??
+    "";
+  const clean = raw.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim().slice(0, 64);
+  return clean || `Visual ${n}`;
+}
+
+export function deriveVisuals(msgs: Msg[]): VisualEntry[] {
+  const out: VisualEntry[] = [];
+  for (const m of msgs) {
+    if (m.role !== "assistant") continue;
+    const text = m.parts
+      .filter((p) => p.type === "text")
+      .map((p) => (p as { text: string }).text)
+      .join("");
+    parseAssistantBlocks(text).forEach((b, i) => {
+      if (b.kind === "widget" && !b.open && b.content.length > 200)
+        out.push({
+          key: `${m.meta.ts}#${i}`,
+          block: b,
+          title: visualTitle(b.content, out.length + 1),
+          ts: m.meta.ts,
+        });
+    });
+  }
+  return out;
+}
+
+const clampN = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+function loadLayout(): { sw: number; rw: number } {
+  try {
+    const v = JSON.parse(localStorage.getItem("tme.layout.v1") || "");
+    return { sw: clampN(Number(v.sw) || 250, 180, 420), rw: clampN(Number(v.rw) || 460, 340, 820) };
+  } catch {
+    return { sw: 250, rw: 460 };
+  }
+}
+
 // ─── message rendering ─────────────────────────────────────────────────────
 
 function absorbCurricula(s: Session, fromIdx: number) {
@@ -310,10 +490,12 @@ function MessageView({
   m,
   onConfuse,
   canConfuse,
+  onOpenVisual,
 }: {
   m: Msg;
   onConfuse: () => void;
   canConfuse: boolean;
+  onOpenVisual?: (key: string) => void;
 }) {
   if (m.role === "user") {
     const isTool = m.parts.every((p) => p.type === "tool_result");
@@ -347,7 +529,7 @@ function MessageView({
           ))}
         </div>
       )}
-      <MessageContent text={text} traceId={String(m.meta.ts)} />
+      <MessageContent text={text} traceId={String(m.meta.ts)} onOpenVisual={onOpenVisual} />
       {text.trim().length > 40 && (
         <button className="confuse-btn" onClick={onConfuse} disabled={!canConfuse} title="Flag confusion — the tutor will diagnose the gap and build a side-curriculum">
           🤔 I'm confused
@@ -357,14 +539,37 @@ function MessageView({
   );
 }
 
-function MessageContent({ text, traceId = "stream" }: { text: string; traceId?: string }) {
+function MessageContent({
+  text,
+  traceId = "stream",
+  onOpenVisual,
+}: {
+  text: string;
+  traceId?: string;
+  onOpenVisual?: (key: string) => void;
+}) {
   const blocks = useMemo(() => parseAssistantBlocks(text), [text]);
   return (
     <>
       {blocks.map((b, i) => {
         if (b.kind === "text")
           return <div key={i} className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(b.content) }} />;
-        if (b.kind === "widget") return <WidgetFrame key={i} block={b} traceId={`${traceId}#${i}`} />;
+        if (b.kind === "widget") {
+          // Painted in the Interactive Visuals pane; the chat keeps a pointer.
+          if (traceId === "stream" || b.open)
+            return (
+              <div key={i} className="visual-card building">
+                🎛 Bringing up an interactive visual…
+              </div>
+            );
+          const key = `${traceId}#${i}`;
+          return (
+            <button key={i} className="visual-card" onClick={() => onOpenVisual?.(key)}>
+              🎛 <strong>Interactive visual:</strong> {visualTitle(b.content, i + 1)}
+              <span className="visual-card-go">Open in Interactive Visuals →</span>
+            </button>
+          );
+        }
         if (b.parsed) return <CurriculumChip key={i} c={b.parsed} />;
         if (b.open) return <div key={i} className="tool-status">🗺️ Updating roadmap…</div>;
         return null;
