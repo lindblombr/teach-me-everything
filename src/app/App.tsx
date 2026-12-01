@@ -269,6 +269,14 @@ export default function App() {
           ))}
           {!list.length && <div className="empty-note">No sessions yet — ask to learn anything.</div>}
         </div>
+        <div className="side-curr">
+          <h2 className="side-curr-h">Curriculum</h2>
+          {!curricula.length ? (
+            <div className="empty-note">Your roadmap appears after the tutor calibrates your level.</div>
+          ) : (
+            curricula.map((c) => <CurriculumCard key={c.id} c={c} />)
+          )}
+        </div>
         <button className="btn gear" onClick={() => setShowSettings(true)}>
           ⚙ Model settings
         </button>
@@ -279,7 +287,7 @@ export default function App() {
       <main className="chat">
         <div className="chat-head">
           <button className="btn ghost" onClick={() => setPanelOpen((v) => !v)}>
-            {panelOpen ? "⇥ Curriculum" : "⇤ Curriculum"}
+            {panelOpen ? "⇥ Visuals" : "⇤ Visuals"}
           </button>
           <div className="model-chip" onClick={() => setShowSettings(true)} title="Model settings">
             {settings.kind === "anthropic" ? "Anthropic" : "OpenAI-compat"} · {settings.model || "no model"}
@@ -410,16 +418,6 @@ export default function App() {
             soon as a lesson gets visual.
           </div>
         )}
-        <h2 className="pane-h2-late">Curriculum</h2>
-        {!curricula.length && (
-          <div className="empty-note">
-            Your roadmap will appear here after the tutor calibrates your level with a couple of
-            questions.
-          </div>
-        )}
-        {curricula.map((c) => (
-          <CurriculumCard key={c.id} c={c} />
-        ))}
       </aside>
 
       {showSettings && (
@@ -659,10 +657,21 @@ function Composer({
   busy: boolean;
   onStop: () => void;
 }) {
+  // rows-based height under the app's CSS zoom rounded 1px short and gave the
+  // box phantom scrollbars even when empty (user screenshot). Grow to content,
+  // capped by CSS max-height; overflow hidden is the belt.
+  const taRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = taRef.current;
+    if (!el) return;
+    el.style.height = "0px";
+    el.style.height = Math.max(22, Math.min(170, el.scrollHeight)) + "px";
+  }, [value]);
   return (
     <div className="composer">
       <textarea
-        rows={Math.min(6, Math.max(1, value.split("\n").length))}
+        ref={taRef}
+        rows={1}
         placeholder="Ask anything you want to learn…"
         value={value}
         onChange={(e) => onChange(e.target.value)}

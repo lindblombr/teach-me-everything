@@ -232,17 +232,29 @@ export const WidgetFrame = memo(function WidgetFrame({
   const [wideNow, setWideNow] = useState(0); // px content wants, right now (0 = fits)
   const swRepRef = useRef(0); // latest child-reported content width
   const [childSrc, setChildSrc] = useState<{ key: string; url?: string; doc?: string } | null>(null);
+  // Scale-to-fit (width): some widgets declare a fixed natural width (tables,
+  // svgs) wider than the pane. Clipping them or looping the doctor on "not
+  // fluid" both failed users — so the embedder gives the iframe its REPORTED
+  // natural width and CSS-scales the box down to the pane. Nothing scrolls
+  // horizontally, everything stays visible, pointer events map through the
+  // transform for free. Fluid widgets (sw ≤ pane) never see a scale.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [wrapW, setWrapW] = useState(0); // live pane content width (RO-driven)
+  const [swNat, setSwNat] = useState(0); // child's reported natural content width
   // The child only speaks when ITS numbers change — a fixed-width box inside a
   // fluid iframe says nothing when the pane shrinks around it. So the parent
-  // watches the frame itself and re-judges width against the last report.
+  // watches the CONTAINER (the iframe box may be scaled past it) and re-judges
+  // width against the last report.
   useEffect(() => {
-    const f = iframeRef.current;
-    if (!f || !window.ResizeObserver) return;
+    const w = wrapRef.current;
+    if (!w || !window.ResizeObserver) return;
     const ro = new ResizeObserver(() => {
-      const cw = f.clientWidth;
+      const cw = w.clientWidth;
+      setWrapW(cw);
       if (swRepRef.current > 0 && cw > 0) setWideNow(swRepRef.current > cw + 2 ? swRepRef.current : 0);
     });
-    ro.observe(f);
+    ro.observe(w);
+    setWrapW(w.clientWidth);
     return () => ro.disconnect();
   }, [childSrc?.key]);
   useEffect(() => {
@@ -258,6 +270,7 @@ export const WidgetFrame = memo(function WidgetFrame({
     wideSeenRef.current = false;
     setWideNow(0);
     swRepRef.current = 0;
+    setSwNat(0);
     if (!isTauri) {
       setChildSrc({ key: srcDoc, doc: srcDoc });
       return;
@@ -364,7 +377,7 @@ export const WidgetFrame = memo(function WidgetFrame({
         if (!frame || e.source !== frame.contentWindow) return;
         const cw = frame.clientWidth;
         const isWide = typeof sw === "number" && cw > 0 && sw > cw + 2;
-        if (typeof sw === "number" && sw > 0) swRepRef.current = sw;
+        if (typeof sw === "number" && sw > 0) { swRepRef.current = sw; setSwNat(Math.round(sw)); }
         setWideNow(isWide ? Math.round(sw as number) : 0); // honesty note tracks width even after locks
         if (h < 80 || h > 4000 || hLock.current) return;
         if (isWide) wideSeenRef.current = true;
@@ -382,11 +395,10 @@ export const WidgetFrame = memo(function WidgetFrame({
         slopeRun.current = slopeLikely ? slopeRun.current + 1 : 0;
         if (slopeRun.current >= 2) {
           hLock.current = true; // height tracks the viewport, not the content
-          const top = frame.getBoundingClientRect().top;
-          const settle =
-            fit === "pane"
-              ? Math.max(300, Math.min(3600, Math.round(innerHeight - top - 14)))
-              : Math.max(80, hFirst.current > 0 ? hFirst.current : h); // chat: freeze at first compact
+          // Settle at the FIRST COMPACT report — the height the widget asked
+          // for before any chase. (Settling to pane visible height looked
+          // "flush" but over-sized vh-tailed widgets to 890+px; user: too tall.)
+          const settle = Math.max(80, hFirst.current > 0 ? hFirst.current : h);
           hApplied.current = settle;
           setFrameH(settle + 2);
           traceUI({ ev: "widget", stage: "height_lock", traceId, fit, h: settle, chased_to: h, why: "slope1" });
@@ -402,15 +414,7 @@ export const WidgetFrame = memo(function WidgetFrame({
         hClimb.current = refit ? hClimb.current + 1 : 0;
         if (hClimb.current >= 6) {
           hLock.current = true; // viewport-following content: stop chasing it
-          let settle: number;
-          if (fit === "pane") {
-            // content tracks the viewport → hand it the pane's visible
-            // height; it fits itself by definition, no inner scrolling.
-            const top = frame.getBoundingClientRect().top;
-            settle = Math.max(hApplied.current, Math.min(3600, Math.round(innerHeight - top - 14)));
-          } else {
-            settle = Math.max(80, hFirst.current > 0 ? hFirst.current : h); // chat: freeze compact
-          }
+          const settle = Math.max(80, hFirst.current > 0 ? hFirst.current : h);
           hApplied.current = settle;
           setFrameH(settle + 2);
           traceUI({ ev: "widget", stage: "height_lock", traceId, fit, h: settle, chased_to: h, why: "refit" });
@@ -447,7 +451,10 @@ export const WidgetFrame = memo(function WidgetFrame({
       // A parent-side wide observation (autofit report) is evidence too: the
       // child may measure itself "fitting" while the frame it grew inside has
       // a vertical scrollbar eating width — the overflow is real regardless.
-      const why = evaluateSmoke({ ...report.__tmeSmoke, wide: report.__tmeSmoke.wide || wideSeenRef.current });
+      // wideSeenRef intentionally NOT part of the verdict: a narrow pane is no
+      // longer a failure — we scale wide widgets to fit. Only the child's own
+      // horizontal overflow measured at its natural width still counts.
+      const why = evaluateSmoke({ ...report.__tmeSmoke });
       traceUI({ ev: "widget", stage: "smoke", traceId, why, report: report.__tmeSmoke });
       if (why.length === 0) {
         traceUI({ ev: "widget", stage: "pass", traceId });
@@ -507,27 +514,41 @@ export const WidgetFrame = memo(function WidgetFrame({
       )}
       {status.s === "pass" && wideNow > 0 && (
         <div className="widget-wide-note">
-          This visual wants ~{wideNow}px but the pane is narrower — drag the divider right and it’ll
-          fit; or ask the tutor for a slimmer version.
+          This visual is built ~{wideNow}px wide, so it’s shown scaled to fit — everything works,
+          it’s just smaller. Drag the divider wider for crisper text, or ask the tutor for a
+          slimmer version.
         </div>
       )}
-      {childSrc && (
-        <iframe
-          ref={iframeRef}
-          key={childSrc.key}
-          title="Learning widget"
-          sandbox="allow-scripts"
-          src={childSrc.url}
-          srcDoc={childSrc.doc}
-          className="widget-iframe"
-          style={frameH ? { height: frameH + "px" } : undefined}
-          onLoad={() => {
-            loadN.current += 1;
-            if (status.s === "checking")
-              traceUI({ ev: "widget", stage: "iframe_load", traceId, loadN: loadN.current });
-          }}
-        />
-      )}
+      {childSrc &&
+        (() => {
+          // scale-to-fit: give the iframe its natural width, shrink the box
+          const s = wrapW > 0 && swNat > wrapW + 2 ? Math.min(1, wrapW / swNat) : 1;
+          const hCss = frameH ?? 440;
+          return (
+            <div ref={wrapRef} className="widget-scaler" style={{ height: Math.round(hCss * s) + "px" }}>
+              <iframe
+                ref={iframeRef}
+                key={childSrc.key}
+                title="Learning widget"
+                sandbox="allow-scripts"
+                src={childSrc.url}
+                srcDoc={childSrc.doc}
+                className="widget-iframe"
+                style={{
+                  height: hCss + "px",
+                  width: s < 1 ? swNat + "px" : "100%",
+                  transform: s < 1 ? `scale(${s})` : undefined,
+                  transformOrigin: "0 0",
+                }}
+                onLoad={() => {
+                  loadN.current += 1;
+                  if (status.s === "checking")
+                    traceUI({ ev: "widget", stage: "iframe_load", traceId, loadN: loadN.current });
+                }}
+              />
+            </div>
+          );
+        })()}
     </div>
   );
 });

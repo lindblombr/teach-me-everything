@@ -159,8 +159,19 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .widget-expand { margin-left: auto; background: none; border: none; color: var(--fg-dim); }
 .widget-expand:hover { color: var(--fg); }
 .widget-iframe { width: 100%; height: 440px; border: none; display: block; background: #10131a; }
+.widget-scaler { width: 100%; overflow: hidden; } /* scale-to-fit host; iframe may exceed it pre-transform */
 .widget-building { padding: 18px; }
 .widget-building-inner { color: var(--fg-dim); font-size: 13.5px; }
+
+/* ── curriculum, now under the session list in the left sidebar ── */
+.side-curr {
+  flex: 0 1 auto; min-height: 0; max-height: 45%; overflow-y: auto;
+  border-top: 1px solid var(--border); padding-top: 10px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.side-curr-h { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--fg-dim); margin: 0 0 2px; }
+.side-curr .curr-card { font-size: 12.5px; }
+.side-curr .curr-card .curr-steps { font-size: 12px; }
 
 /* ── curriculum panel ── */
 .curriculum {
@@ -248,6 +259,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
   flex: 1; resize: none; background: var(--panel); color: var(--fg);
   border: 1px solid var(--border); border-radius: var(--radius); padding: 11px 14px;
   font: inherit; outline: none;
+  /* height is JS-driven (scrollHeight auto-grow): rows-based sizing under the
+     app's CSS zoom rounds wrong and bred phantom scrollbars — user saw them
+     on an EMPTY box. overflow:hidden removes the last escape hatch. */
+  overflow: hidden; line-height: 1.45; min-height: 22px; max-height: 170px;
 }
 .composer textarea:focus { border-color: var(--accent); }
 .send { width: 42px; border-radius: 50%; background: var(--accent); border: none; color: #fff; font-size: 17px; }

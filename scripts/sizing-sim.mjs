@@ -16,7 +16,9 @@ function makeLoop(fit, paneVisible = 838) {
     slopeRun = slopeLikely ? slopeRun + 1 : 0;
     if (slopeRun >= 2) {
       locked = true;
-      F = (fit === "pane" ? Math.max(300, Math.min(3600, paneVisible)) : Math.max(80, hFirst > 0 ? hFirst : h)) + 2;
+      // settle at FIRST COMPACT report (pane-visible-height settling
+      // over-sized vh-tail widgets to 890+px — user: "height too large")
+      F = Math.max(80, hFirst > 0 ? hFirst : h) + 2;
       log.push({ ev: "lock", why: "slope1", F });
       return;
     }
@@ -24,7 +26,7 @@ function makeLoop(fit, paneVisible = 838) {
     hClimb = refit ? hClimb + 1 : 0;
     if (hClimb >= 6) {
       locked = true;
-      F = (fit === "pane" ? Math.max(hApplied, Math.min(3600, paneVisible)) : Math.max(80, hFirst > 0 ? hFirst : h)) + 2;
+      F = Math.max(80, hFirst > 0 ? hFirst : h) + 2;
       log.push({ ev: "lock", why: "refit", F });
       return;
     }
@@ -61,10 +63,12 @@ let fail = 0;
 const check = (cond, msg) => { if (!cond) { console.error("FAIL:", msg); fail++; } };
 
 // 1) Recorded-mode chaser: scrollHeight = frame + 93 (vh tail + margin —
-//    exactly the tape's 475→570→665 shape). Must LOCK with bounded frame.
+//    exactly the tape's 475→570→665 shape). Must LOCK at the first compact
+//    height (477), NOT at pane height (that over-sized tall-window users).
 {
   const r = drive("frame+93 chaser", (F) => F + 93);
-  check(r.locked && r.finalF < 1200, `chaser must lock bounded, got F=${r.finalF} locked=${r.locked}`);
+  // first report (533) already carries the constant offset → first-compact = 535.
+  check(r.locked && r.finalF === 535, `chaser must lock at first-compact 535, got F=${r.finalF} locked=${r.locked}`);
   check(r.events <= 4, `chaser must lock fast (≤4 events), got ${r.events}`);
 }
 
