@@ -187,6 +187,24 @@ export const WidgetFrame = memo(function WidgetFrame({
 
   const srcDoc = useMemo(() => wrap(html), [html]);
 
+  // Load via blob: URL, never the srcdoc attribute. Evidence (trace tape, v0.1,
+  // every widget the user opened ~10/10): srcdoc iframes inside the packaged
+  // WKWebView app fire only the initial about:blank phantom load at +0 ms and
+  // the real document NEVER loads — no child-hello probe ever reaches the
+  // parent — while the identical wrapped document loads and reports in every
+  // out-of-app WebKit harness (bare WKWebView, tauri-scheme parent, CSP via
+  // meta AND via response headers, wktest13-18). Something in the WRY/Tauri
+  // navigation layer refuses the about:srcdoc navigation; a blob: navigation
+  // (already allowed by frame-src) is an ordinary same-process scheme and
+  // survives. sandbox="allow-scripts" still makes the frame opaque-origin.
+  const [blobSrc, setBlobSrc] = useState<string | null>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(new Blob([srcDoc], { type: "text/html" }));
+    setBlobSrc(url);
+    return () => URL.revokeObjectURL(url);
+  }, [srcDoc]);
+  const loadN = useRef(0);
+
   // Trace tape: one mount line per (re)mount includes the static-lint findings.
   useEffect(() => {
     if (block.open) return;
@@ -341,10 +359,12 @@ export const WidgetFrame = memo(function WidgetFrame({
         key={srcDoc}
         title="Learning widget"
         sandbox="allow-scripts"
-        srcDoc={srcDoc}
+        src={blobSrc ?? undefined}
         className="widget-iframe"
         onLoad={() => {
-          if (status.s === "checking") traceUI({ ev: "widget", stage: "iframe_load", traceId });
+          loadN.current += 1;
+          if (status.s === "checking")
+            traceUI({ ev: "widget", stage: "iframe_load", traceId, loadN: loadN.current });
         }}
       />
     </div>

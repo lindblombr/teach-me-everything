@@ -17,7 +17,8 @@
         "height": 860,
         "minWidth": 820,
         "minHeight": 560,
-        "backgroundColor": "#0b0e14"
+        "backgroundColor": "#0b0e14",
+        "devtools": true
       }
     ],
     "security": {
@@ -37,7 +38,12 @@
         ]
       },
       "rpm": {
-        "depends": ["webkit2gtk4.1", "gtk3", "libappindicator-gtk3", "librsvg2"]
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3",
+          "libappindicator-gtk3",
+          "librsvg2"
+        ]
       }
     },
     "icon": [
