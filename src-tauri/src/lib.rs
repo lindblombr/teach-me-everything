@@ -506,6 +506,165 @@ async fn secret_del(app: tauri::AppHandle, key: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+// ─── trace tape ─────────────────────────────────────────────────────────────
+//
+// JSONL logs for debugging: `model-<date>.jsonl` (every model request/
+// response, redacted at the source) and `ui-<date>.jsonl` (widget lifecycle,
+// renderer errors, boot). Shared timestamp + session/turn ids on each line
+// correlate a bad widget back to the model output that produced it.
+// Oldest-first pruning keeps the directory under TME_TRACE_CAP_MB (default
+// 100). File I/O stays on the blocking pool, like the vault.
+
+fn app_traces_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("traces"))
+}
+
+fn trace_cap_bytes() -> u64 {
+    std::env::var("TME_TRACE_CAP_MB")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(100)
+        .saturating_mul(1 << 20)
+}
+
+/// UTC `YYYY-MM-DD` from unix seconds. Deliberately dumb: subtract whole
+/// years/months from 1970 (≈60 iterations) — provably correct, no chrono.
+fn is_leap(y: i64) -> bool {
+    y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+}
+
+fn utc_date(secs: u64) -> String {
+    let mut days = (secs / 86400) as i64; // days since 1970-01-01
+    let mut year: i64 = 1970;
+    loop {
+        let yd: i64 = if is_leap(year) { 366 } else { 365 };
+        if days < yd {
+            break;
+        }
+        days -= yd;
+        year += 1;
+    }
+    let mdays: [i64; 12] = [
+        31,
+        if is_leap(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 1usize;
+    for md in mdays {
+        if days < md {
+            break;
+        }
+        days -= md;
+        month += 1;
+    }
+    format!("{year:04}-{month:02}-{:02}", days + 1)
+}
+
+/// Delete whole `.jsonl` files, oldest mtime first, until the directory fits
+/// under `cap_bytes`. `protect` (the file just appended to) is never deleted
+/// — a single >cap day is a soft overflow, documented, not a data-loss bug.
+fn prune_traces(
+    dir: &std::path::Path,
+    cap_bytes: u64,
+    protect: &std::path::Path,
+) -> std::io::Result<usize> {
+    use std::fs;
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    for e in fs::read_dir(dir)? {
+        let p = e?.path();
+        if p == protect || p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let md = fs::metadata(&p)?;
+        if !md.is_file() {
+            continue;
+        }
+        files.push((
+            p,
+            md.len(),
+            md.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+        ));
+    }
+    let mut total = fs::metadata(protect).map(|m| m.len()).unwrap_or(0)
+        + files.iter().map(|(_, s, _)| *s).sum::<u64>();
+    files.sort_by_key(|(_, _, t)| *t);
+    let mut removed = 0usize;
+    for (p, s, _) in files {
+        if total <= cap_bytes {
+            break;
+        }
+        if fs::remove_file(&p).is_ok() {
+            total -= s;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+fn trace_append_sync(dir: &std::path::Path, file: &str, lines: &str) -> Result<(), String> {
+    use std::fs;
+    use std::io::Write;
+    if file != "model" && file != "ui" {
+        return Err(format!("bad trace lane {file:?}"));
+    }
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let path = dir.join(format!("{file}-{}.jsonl", utc_date(secs)));
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    f.write_all(lines.as_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(b"\n").map_err(|e| e.to_string())?;
+    // Pruning failures must never surface as a logging error to the app.
+    let _ = prune_traces(dir, trace_cap_bytes(), &path);
+    Ok(())
+}
+
+#[tauri::command]
+async fn trace_append(app: tauri::AppHandle, file: String, lines: String) -> Result<(), String> {
+    let dir = app_traces_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || trace_append_sync(&dir, &file, &lines))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn trace_dir(app: tauri::AppHandle) -> Result<String, String> {
+    let dir = app_traces_dir(&app)?;
+    Ok(dir.display().to_string())
+}
+
+#[tauri::command]
+async fn trace_reveal(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = app_traces_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener)
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("{opener} failed: {e}"))?;
+    Ok(())
+}
+
 // ─── entry ─────────────────────────────────────────────────────────────────
 
 /// Menu items that must never take the whole menu (and app boot) down:
@@ -652,7 +811,10 @@ pub fn run() {
             fetch_page,
             secret_set,
             secret_get,
-            secret_del
+            secret_del,
+            trace_append,
+            trace_dir,
+            trace_reveal
         ])
         .run(tauri::generate_context!())
         .expect("error while running Teach Me Everything");
@@ -700,5 +862,83 @@ mod tests {
     fn percent_decode_basics() {
         assert_eq!(percent_decode("a%2Fb%20c"), "a/b c");
         assert_eq!(percent_decode("plain"), "plain");
+    }
+
+    #[test]
+    fn utc_date_anchors() {
+        assert_eq!(utc_date(0), "1970-01-01");
+        assert_eq!(utc_date(86_400), "1970-01-02");
+        assert_eq!(utc_date(1_582_934_400), "2020-02-29"); // leap day
+        assert_eq!(utc_date(1_709_164_800), "2024-02-29"); // leap day again
+        assert_eq!(utc_date(4_102_444_800), "2100-01-01"); // 2100 is NOT a leap year
+        assert_eq!(utc_date(1_700_000_000), "2023-11-14");
+    }
+
+    #[test]
+    fn prune_deletes_oldest_first_and_protects_current() {
+        use std::fs::{self, File};
+        use std::time::{Duration, UNIX_EPOCH};
+        let dir = std::env::temp_dir().join(format!("tme-prune-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mk = |name: &str, size: usize, age_secs: u64| {
+            let p = dir.join(name);
+            fs::write(&p, vec![b'x'; size]).unwrap();
+            // distinct explicit mtimes: epoch + age offset ordering
+            let t = UNIX_EPOCH + Duration::from_secs(1_000_000 + age_secs);
+            File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(t))
+                .unwrap();
+            p
+        };
+        let oldest = mk("model-2020-01-01.jsonl", 100, 0);
+        let newer = mk("model-2020-01-02.jsonl", 100, 500);
+        let note = mk("notes.txt", 999, 0); // non-jsonl: never touched
+        let current = mk("model-2026-11-29.jsonl", 50, 9999);
+
+        // 250 total <= 250 cap: nothing goes
+        assert_eq!(prune_traces(&dir, 250, &current).unwrap(), 0);
+        assert!(oldest.exists() && newer.exists());
+
+        // cap 200 < 250 total: oldest (model-2020-01-01) dies first, current survives
+        assert_eq!(prune_traces(&dir, 200, &current).unwrap(), 1);
+        assert!(!oldest.exists(), "oldest jsonl should be pruned");
+        assert!(newer.exists());
+        assert!(current.exists());
+
+        // cap 10 < everything: newer dies too; current + non-jsonl never do
+        assert_eq!(prune_traces(&dir, 10, &current).unwrap(), 1);
+        assert!(!newer.exists());
+        assert!(current.exists());
+        assert!(note.exists(), "non-jsonl files are out of scope");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trace_append_writes_lanes_and_rejects_unknown() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("tme-trace-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        trace_append_sync(&dir, "model", "{\"a\":1}\n{\"b\":2}").unwrap();
+        trace_append_sync(&dir, "ui", "{\"ev\":\"boot\"}").unwrap();
+        assert!(trace_append_sync(&dir, "etc", "x").is_err(), "only model|ui lanes");
+
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let f = dir.join(format!("model-{}.jsonl", utc_date(secs)));
+        let body = fs::read_to_string(&f).unwrap();
+        assert_eq!(body.matches('\n').count(), 2, "two lines, each newline-terminated");
+        assert!(body.starts_with("{\"a\":1}"));
+        assert!(dir.join(format!("ui-{}.jsonl", utc_date(secs))).exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

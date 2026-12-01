@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { Block } from "../core/blocks";
 import { evaluateSmoke, lintWidgetHtml, type SmokeReport } from "../core/widgets";
+import { traceUI } from "../core/trace";
 import { fixWidget } from "./doctor";
 
 /**
@@ -170,9 +171,11 @@ type Status =
  */
 export const WidgetFrame = memo(function WidgetFrame({
   block,
+  traceId = "w?",
   fix = fixWidget,
 }: {
   block: Extract<Block, { kind: "widget" }>;
+  traceId?: string;
   fix?: (html: string, issues: string[]) => Promise<string | null>;
 }) {
   const [html, setHtml] = useState(block.content);
@@ -182,6 +185,13 @@ export const WidgetFrame = memo(function WidgetFrame({
   const busyRef = useRef(false);
 
   const srcDoc = useMemo(() => wrap(html), [html]);
+
+  // Trace tape: one mount line per (re)mount includes the static-lint findings.
+  useEffect(() => {
+    if (block.open) return;
+    traceUI({ ev: "widget", stage: "mount", traceId, len: html.length, lint: lintWidgetHtml(html) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [html, block.open]);
 
   // new streamed widget → reset the acceptance pipeline
   useEffect(() => {
@@ -196,6 +206,7 @@ export const WidgetFrame = memo(function WidgetFrame({
   useEffect(() => {
     if (status.s !== "checking") return;
     const t = setTimeout(() => {
+      traceUI({ ev: "widget", stage: "watchdog", traceId });
       void runFailurePath(
         ["the widget never reported back within 20s — likely an infinite loop or a crash so hard its own test harness froze"],
         html
@@ -209,12 +220,15 @@ export const WidgetFrame = memo(function WidgetFrame({
     if (busyRef.current) return;
     busyRef.current = true;
     const issues = [...new Set([...lintWidgetHtml(currentHtml), ...reasons])];
+    traceUI({ ev: "widget", stage: "issues", traceId, issues, round: roundsRef.current });
     if (fix && roundsRef.current < MAX_FIX_ROUNDS) {
       roundsRef.current += 1;
       setStatus({ s: "fixing", round: roundsRef.current });
       try {
         const fixed = await fix(currentHtml, issues);
-        if (fixed && fixed.trim() !== currentHtml.trim()) {
+        const applied = !!(fixed && fixed.trim() !== currentHtml.trim());
+        traceUI({ ev: "widget", stage: "fix_result", traceId, round: roundsRef.current, applied, len: fixed?.length ?? 0 });
+        if (applied) {
           setHtml(fixed); // fresh iframe → harness re-runs → loop or pass
           setStatus({ s: "checking" });
           busyRef.current = false;
@@ -223,8 +237,10 @@ export const WidgetFrame = memo(function WidgetFrame({
       } catch {
         /* doctor unreachable → fall through to fail badge */
       }
+      traceUI({ ev: "widget", stage: "fail", traceId, why: issues });
       setStatus({ s: "fail", why: issues });
     } else {
+      traceUI({ ev: "widget", stage: "fail", traceId, why: issues, roundsExhausted: roundsRef.current >= MAX_FIX_ROUNDS });
       setStatus({ s: "fail", why: issues });
     }
     busyRef.current = false;
@@ -239,8 +255,11 @@ export const WidgetFrame = memo(function WidgetFrame({
       if (status.s !== "checking") return;
       const report = e.data as { __tmeSmoke: SmokeReport };
       const why = evaluateSmoke(report.__tmeSmoke);
-      if (why.length === 0) setStatus({ s: "pass" });
-      else void runFailurePath(why, html);
+      traceUI({ ev: "widget", stage: "smoke", traceId, why, report: report.__tmeSmoke });
+      if (why.length === 0) {
+        traceUI({ ev: "widget", stage: "pass", traceId });
+        setStatus({ s: "pass" });
+      } else void runFailurePath(why, html);
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);

@@ -5,7 +5,8 @@ import { listModels } from "../core/models";
 import { runTurn, type ToolStatus } from "../core/tools";
 import type { Curriculum, Msg, Session } from "../core/types";
 import { mergeCurricula, newSession, sessions as sessionStore } from "../core/storage";
-import { isTauri, tauriToolInvoke } from "./tauri";
+import { setTraceCtx } from "../core/trace";
+import { isTauri, tauriToolInvoke, tauriTraceDir, tauriTraceReveal } from "./tauri";
 import {
   getApiKey,
   loadSettings,
@@ -75,6 +76,11 @@ export default function App() {
         meta: { ts: Date.now(), kind },
       });
       const preRunLen = s.msgs.length;
+      setTraceCtx({
+        session: s.id,
+        turn: String(s.msgs[preRunLen - 1]?.meta.ts ?? Date.now()),
+        kind: kind === "confusion" ? "confusion" : "lesson",
+      });
       const cfg = await modelConfig(settings);
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -341,7 +347,7 @@ function MessageView({
           ))}
         </div>
       )}
-      <MessageContent text={text} />
+      <MessageContent text={text} traceId={String(m.meta.ts)} />
       {text.trim().length > 40 && (
         <button className="confuse-btn" onClick={onConfuse} disabled={!canConfuse} title="Flag confusion — the tutor will diagnose the gap and build a side-curriculum">
           🤔 I'm confused
@@ -351,14 +357,14 @@ function MessageView({
   );
 }
 
-function MessageContent({ text }: { text: string }) {
+function MessageContent({ text, traceId = "stream" }: { text: string; traceId?: string }) {
   const blocks = useMemo(() => parseAssistantBlocks(text), [text]);
   return (
     <>
       {blocks.map((b, i) => {
         if (b.kind === "text")
           return <div key={i} className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(b.content) }} />;
-        if (b.kind === "widget") return <WidgetFrame key={i} block={b} />;
+        if (b.kind === "widget") return <WidgetFrame key={i} block={b} traceId={`${traceId}#${i}`} />;
         if (b.parsed) return <CurriculumChip key={i} c={b.parsed} />;
         if (b.open) return <div key={i} className="tool-status">🗺️ Updating roadmap…</div>;
         return null;
@@ -466,6 +472,10 @@ function SettingsModal({
 }) {
   const [s, setS] = useState<Settings>({ ...settings });
   const [key, setKey] = useState("");
+  const [traceDir, setTraceDir] = useState("");
+  useEffect(() => {
+    if (isTauri) tauriTraceDir().then(setTraceDir).catch(() => {});
+  }, []);
   const [keyDirty, setKeyDirty] = useState(false);
   const [probe, setProbe] = useState<{ busy: boolean; ok: boolean; msg: string } | null>(null);
   const [modelIds, setModelIds] = useState<string[]>([]);
@@ -567,6 +577,19 @@ function SettingsModal({
             ? "🔒 Keys are stored in an encrypted vault (XChaCha20-Poly1305, file mode 0600) inside app data — never plaintext on disk, never a system prompt or hang."
             : "🔒 Browser dev build stores keys in localStorage. Desktop uses the encrypted vault (see docs/ARCHITECTURE.md); mobile will use Keychain/Keystore via the SecretStore driver."}
         </div>
+        {isTauri && (
+          <div className="key-warning">
+            📜 Debug traces (JSONL: model I/O + widget events; oldest pruned past 100 MiB):{" "}
+            {traceDir ? (
+              <>
+                <code style={{ fontSize: 11, wordBreak: "break-all" }}>{traceDir}</code>{" "}
+                <button onClick={() => void tauriTraceReveal().catch(() => {})}>Show in folder</button>
+              </>
+            ) : (
+              "…"
+            )}
+          </div>
+        )}
         <div className="modal-actions">
           <button className="btn ghost" onClick={onClose}>
             Cancel

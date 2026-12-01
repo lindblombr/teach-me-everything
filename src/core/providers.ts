@@ -5,6 +5,7 @@
 // Verified against real endpoints + spec-shaped fixture servers.
 
 import { connectError } from "./models";
+import { traceModel } from "./trace";
 import type { Msg, ModelConfig, StreamResultLike, ToolCall, ToolDef } from "./types";
 
 export type StreamHandlers = {
@@ -31,9 +32,45 @@ export async function streamChat(
   handlers: StreamHandlers,
   signal?: AbortSignal
 ): Promise<StreamResult> {
-  return cfg.kind === "anthropic"
-    ? anthropicStream(cfg, system, msgs, tools, handlers, signal)
-    : openaiStream(cfg, system, msgs, tools, handlers, signal);
+  // Trace tape: every model call is a request/response pair in model.jsonl.
+  // cfg.apiKey never enters the payload; text is accumulated via the wrapped
+  // handler so the response line holds the model's FULL output verbatim.
+  const t0 = Date.now();
+  traceModel({
+    ev: "request",
+    provider: cfg.kind,
+    baseUrl: cfg.baseUrl,
+    model: cfg.model,
+    system,
+    messages: msgs,
+    tools: tools.map((t) => t.name),
+  });
+  let text = "";
+  const wrapped: StreamHandlers = {
+    ...handlers,
+    onText: (c) => {
+      text += c;
+      handlers.onText?.(c);
+    },
+  };
+  try {
+    const res =
+      cfg.kind === "anthropic"
+        ? await anthropicStream(cfg, system, msgs, tools, wrapped, signal)
+        : await openaiStream(cfg, system, msgs, tools, wrapped, signal);
+    traceModel({
+      ev: "response",
+      ms: Date.now() - t0,
+      stop: res.stop,
+      error: res.error ?? null,
+      text,
+      toolCalls: res.toolCalls,
+    });
+    return res;
+  } catch (e) {
+    traceModel({ ev: "response", ms: Date.now() - t0, stop: "error", error: String(e), text });
+    throw e;
+  }
 }
 
 // ─── SSE plumbing ──────────────────────────────────────────────────────────

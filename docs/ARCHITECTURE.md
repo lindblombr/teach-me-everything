@@ -159,3 +159,24 @@ Headline: rules 1/2/4 are **prompt-protocol + UX** (confusion button, hint-ladde
 is **tool + policy** (search before facts), rule 5 is **structural** (watermark + CSP +
 review-mode prompt), and prompt injection via fetched pages is handled with an
 untrusted-data charter in the system prompt.
+
+## Trace tape (JSONL forensics)
+
+Every model call and every widget-harness/UI event is written as one JSON line
+to `{lane}-{YYYY-MM-DD}.jsonl` (UTC) under app data `traces/`:
+
+- `model-*.jsonl` — request (full system+messages, tool names) and response
+  (full streamed text, tool calls, ms, stop reason) per `streamChat` call,
+  tagged with `session` / `turn` / `kind` (lesson | confusion | doctor).
+- `ui-*.jsonl` — boot, renderer errors, and the widget harness lifecycle:
+  `mount → smoke → issues → fix_result → pass|fail` incl. lint findings,
+  smoke reports, watchdogs, and the failing `traceId`
+  (`<message ts>#<block #>`).
+
+Keys never enter the payload: `cfg.apiKey` is not serialized, and the
+recursive redactor replaces key-like fields, `Bearer …`/`sk-…` values.
+Writes are batched (12 lines / 700 ms) through `trace_append` — per-token IPC
+is the freeze pattern — and pruning deletes whole day files, oldest first,
+past 100 MiB (`$TME_TRACE_CAP_MB`), never the file being appended to.
+The folder path + a reveal button are in Settings. The web build keeps a
+smaller in-localStorage ring so dev works without Tauri.

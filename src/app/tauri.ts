@@ -37,6 +37,23 @@ export function tauriSecretStore(): SecretStore {
 
 export type ToolInvoke = (name: string, args: Record<string, unknown>) => Promise<string>;
 
+// ── trace tape sink ─────────────────────────────────────────────────────────
+// Batches are flushed by core/trace; the Rust side appends JSONL and prunes
+// to the size cap. Errors are swallowed: logging must never break the app.
+export const tauriTraceSink = () => ({
+  append: (file: "model" | "ui", lines: string[]) => {
+    invoke("trace_append", { file, lines: lines.join("\n") }).catch(() => {});
+  },
+});
+
+export async function tauriTraceDir(): Promise<string> {
+  return invoke<string>("trace_dir");
+}
+
+export function tauriTraceReveal(): Promise<void> {
+  return invoke<void>("trace_reveal");
+}
+
 /** Native search/fetch — replaces the /api HTTP sidecar; returns the same
  *  tool-result text shapes the prompt/model have learned to expect. */
 export const tauriToolInvoke: ToolInvoke = async (name, args) => {

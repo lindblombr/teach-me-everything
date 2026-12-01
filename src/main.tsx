@@ -1,7 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./app/App";
-import { isTauri, tauriSecretStore } from "./app/tauri";
+import { isTauri, tauriSecretStore, tauriTraceSink } from "./app/tauri";
+import { setTraceSink, traceUI } from "./core/trace";
 import { applyStoredScale, bumpFont, installFontShortcuts } from "./app/fontScale";
 import { setSecretStore } from "./core/secrets";
 import "./app/styles.css";
@@ -106,6 +107,17 @@ async function boot() {
   installFetchSpy();
   applyStoredScale();
   installFontShortcuts();
+  if (isTauri) {
+    setTraceSink(tauriTraceSink());
+  }
+  traceUI({ ev: "boot", origin: location.origin, isTauri });
+  // Renderer crashes are exactly the events you want on the tape.
+  window.addEventListener("error", (e) =>
+    traceUI({ ev: "renderer_error", msg: e.message, src: e.filename, line: e.lineno })
+  );
+  window.addEventListener("unhandledrejection", (e) =>
+    traceUI({ ev: "renderer_error", msg: String((e as PromiseRejectionEvent).reason)?.slice(0, 500) })
+  );
   if (isTauri) {
     // Native View-menu items (and their accelerators) land as events; the JS
     // key handler stays for the plain-browser path.
