@@ -238,6 +238,9 @@ export const WidgetFrame = memo(function WidgetFrame({
   const hClimb = useRef(0);
   const hApplied = useRef(0);
   const hFirst = useRef(-1);
+  const lastRep = useRef(0); // previous accepted report
+  const lastFrameAtRep = useRef(0); // frame height the child saw when it made it
+  const slopeRun = useRef(0); // consecutive slope-1 (viewport-tracking) pairs
   const autofitTraced = useRef(false);
   const wideSeenRef = useRef(false); // any parent-side wide observation this document
   const [wideNow, setWideNow] = useState(0); // px content wants, right now (0 = fits)
@@ -262,6 +265,9 @@ export const WidgetFrame = memo(function WidgetFrame({
     hClimb.current = 0;
     hApplied.current = 0;
     hFirst.current = -1;
+    lastRep.current = 0;
+    lastFrameAtRep.current = 0;
+    slopeRun.current = 0;
     autofitTraced.current = false;
     wideSeenRef.current = false;
     setWideNow(0);
@@ -376,36 +382,57 @@ export const WidgetFrame = memo(function WidgetFrame({
         setWideNow(isWide ? Math.round(sw as number) : 0); // honesty note tracks width even after locks
         if (h < 80 || h > 4000 || hLock.current) return;
         if (isWide) wideSeenRef.current = true;
-        // Discriminator: honest content OVERSHOOTS the frame we last gave it;
-        // viewport-following content keeps reporting heights that merely FIT
-        // the frame we just gave it (h ≈ clientHeight), forever. Only those
-        // anchor-climbs count toward the lock — natural font/svg settle ticks
-        // (which overshoot) reset the counter. (Was: any +4px climb counted;
-        // a fluid widget's honest settling got snapped to 475px → inner v-
-        // scrollbar → WebKit's 15px bar stole width → phantom h-scrollbar.)
-        const overshoots = h > frame.clientHeight + 4;
-        if (h >= hApplied.current + 4) {
-          hClimb.current = overshoots ? 0 : hClimb.current + 1;
-          if (hClimb.current >= 6) {
-            hLock.current = true; // viewport-following content: stop chasing it
-            let settle: number;
-            if (fit === "pane") {
-              // content tracks the viewport → hand it the pane's visible
-              // height; it fits itself by definition, no inner scrolling.
-              const top = frame.getBoundingClientRect().top;
-              settle = Math.max(hApplied.current, Math.min(3600, Math.round(innerHeight - top - 14)));
-            } else {
-              settle = Math.max(80, hFirst.current); // chat: freeze compact
-            }
-            hApplied.current = settle;
-            setFrameH(settle + 2);
-            traceUI({ ev: "widget", stage: "height_lock", traceId, fit, h: settle, chased_to: h });
-            return;
+        const F = frame.clientHeight;
+        const dF = F - lastFrameAtRep.current;
+        const dR = h - lastRep.current;
+        // Slope detector (the "super long" bug): content sized from the
+        // viewport re-reports as the frame grows — report ≈ ratio·frame +
+        // content. Ratio ≥0.75 means the fixed point is ≥4× the content
+        // (a 100vh tail = ratio exactly 1, unbounded). Honest content is
+        // frame-INdependent: after we hand it its natural height the report
+        // stops moving (ratio ≈0); font/svg settles report while the frame
+        // didn't change (dF < 8). Two consecutive high-slope pairs → lock.
+        const slopeLikely = lastRep.current > 0 && dF >= 8 && dR >= 8 && dR >= dF * 0.75;
+        slopeRun.current = slopeLikely ? slopeRun.current + 1 : 0;
+        if (slopeRun.current >= 2) {
+          hLock.current = true; // height tracks the viewport, not the content
+          const top = frame.getBoundingClientRect().top;
+          const settle =
+            fit === "pane"
+              ? Math.max(300, Math.min(3600, Math.round(innerHeight - top - 14)))
+              : Math.max(80, hFirst.current > 0 ? hFirst.current : h); // chat: freeze at first compact
+          hApplied.current = settle;
+          setFrameH(settle + 2);
+          traceUI({ ev: "widget", stage: "height_lock", traceId, fit, h: settle, chased_to: h, why: "slope1" });
+          return;
+        }
+        // Second discriminator: viewport-FILLING content (body{min-height:100vh})
+        // reports heights that merely re-FIT the frame it was handed
+        // (h ≈ clientHeight, +2 pad), forever, +2px per round — slow but just
+        // as unbounded as the slope-1 chase. Counting refits directly (not
+        // gated on climb magnitude) catches it: honest content converges and
+        // the child's dead band goes silent long before six refits stack up.
+        const refit = h <= F + 4;
+        hClimb.current = refit ? hClimb.current + 1 : 0;
+        if (hClimb.current >= 6) {
+          hLock.current = true; // viewport-following content: stop chasing it
+          let settle: number;
+          if (fit === "pane") {
+            // content tracks the viewport → hand it the pane's visible
+            // height; it fits itself by definition, no inner scrolling.
+            const top = frame.getBoundingClientRect().top;
+            settle = Math.max(hApplied.current, Math.min(3600, Math.round(innerHeight - top - 14)));
+          } else {
+            settle = Math.max(80, hFirst.current > 0 ? hFirst.current : h); // chat: freeze compact
           }
-        } else {
-          hClimb.current = 0;
+          hApplied.current = settle;
+          setFrameH(settle + 2);
+          traceUI({ ev: "widget", stage: "height_lock", traceId, fit, h: settle, chased_to: h, why: "refit" });
+          return;
         }
         if (hFirst.current < 0) hFirst.current = h;
+        lastRep.current = h;
+        lastFrameAtRep.current = F;
         hApplied.current = h;
         setFrameH(h + 2);
         if (!autofitTraced.current) {

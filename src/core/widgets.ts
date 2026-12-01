@@ -46,6 +46,8 @@ export function lintWidgetHtml(html: string): string[] {
   hit(/\b(?:alert|confirm|prompt)\s*\(/, "uses alert/confirm/prompt — blocked in the sandbox; show feedback inside the widget instead");
   hit(/document\.write/, "uses document.write — breaks the harness; build DOM with createElement instead");
   hit(/100\s*(?:vh|dvh|svh|lvh)/i, "uses viewport-height units (100vh) — the frame auto-sizes to content, and vh units make it chase the viewport in a grow loop; use natural content height");
+  hit(/\binnerHeight\b/, "reads window.innerHeight — the frame auto-sizes to content; sizing your own box to the viewport creates a report→grow→report loop; use natural content height");
+  hit(/(?:html|body)\s*(?:,[^{]*)?\{[^}]*\bheight\s*:\s*100%/i, "sets html/body height:100% — combined with % children this chains to the frame height and grow-loops; leave body at natural height");
   if (!/<canvas|<button|<input|<select|<textarea|role\s*=\s*["']button["']/i.test(html)) {
     issues.push("no <canvas>/<button>/<input>/<select> anywhere — the smoke test will read it as non-interactive; give the learner something to poke");
   }
