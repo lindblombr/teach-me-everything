@@ -189,7 +189,15 @@ export const WidgetFrame = memo(function WidgetFrame({
   // Trace tape: one mount line per (re)mount includes the static-lint findings.
   useEffect(() => {
     if (block.open) return;
-    traceUI({ ev: "widget", stage: "mount", traceId, len: html.length, lint: lintWidgetHtml(html) });
+    traceUI({
+      ev: "widget",
+      stage: "mount",
+      traceId,
+      len: html.length,
+      lint: lintWidgetHtml(html),
+      html, // the tape must survive the session: yesterday's failing widget
+             // can only be debugged from the log if the log carries its source
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [html, block.open]);
 
@@ -203,15 +211,18 @@ export const WidgetFrame = memo(function WidgetFrame({
 
   // Parent-side watchdog: a widget stuck in while(true) can block its own
   // in-iframe watchdog too — only the parent can call that hang out.
+  // Budget: WebKit clamps timers in hidden/background windows to ≥1 s each;
+  // the child's settle+sweep+15 s-watchdog chain can honestly take ~25 s
+  // when throttled. 35 s keeps "really hung" distinct from "WebKit throttled".
   useEffect(() => {
     if (status.s !== "checking") return;
     const t = setTimeout(() => {
       traceUI({ ev: "widget", stage: "watchdog", traceId });
       void runFailurePath(
-        ["the widget never reported back within 20s — likely an infinite loop or a crash so hard its own test harness froze"],
+        ["the widget never reported back within 35s — likely an infinite loop or a crash so hard its own test harness froze"],
         html
       );
-    }, 20_000);
+    }, 35_000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [html, status.s]);
@@ -251,7 +262,15 @@ export const WidgetFrame = memo(function WidgetFrame({
     const onMsg = (e: MessageEvent) => {
       if (!e.data || (e.data as { __tmeSmoke?: unknown }).__tmeSmoke === undefined) return;
       const frame = iframeRef.current;
-      if (!frame || e.source !== frame.contentWindow) return;
+      if (!frame || e.source !== frame.contentWindow) {
+        // A real report we refused to trust — put it on the tape; a source
+        // mismatch here (e.g. WebKit exposing a different WindowProxy for a
+        // sandboxed srcdoc frame) is otherwise invisible and looks exactly
+        // like "the widget never answered".
+        if (status.s === "checking")
+          traceUI({ ev: "widget", stage: "smoke_dropped", traceId, srcNull: e.source === null });
+        return;
+      }
       if (status.s !== "checking") return;
       const report = e.data as { __tmeSmoke: SmokeReport };
       const why = evaluateSmoke(report.__tmeSmoke);

@@ -22,7 +22,11 @@ export async function fixWidget(html: string, issues: string[]): Promise<string 
       [{ role: "user", parts: [{ type: "text", text: user }], meta: { ts: Date.now() } }],
       [],
       { onText: (c) => (text += c) },
-      AbortSignal.timeout(90_000)
+      // Was 90 s — the trace tape caught the abort firing mid-generation on a
+      // local model (stop=error "Request cancelled" at ms:90008). Rewriting a
+      // whole widget document on a 1M-ctx local model legitimately takes
+      // minutes; badge latency is the cost, silent repair death is not.
+      AbortSignal.timeout(240_000)
     );
     if (res.stop === "aborted" || (res.stop === "error" && !text)) return "";
     return text;
