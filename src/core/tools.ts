@@ -110,6 +110,12 @@ export function compressForWire(history: Msg[]): Msg[] {
 export async function runTurn(opts: TurnOptions): Promise<TurnOutcome> {
   const maxIters = opts.maxIterations ?? 6;
   const { history, cfg, handlers, signal } = opts;
+  // Text already shown this turn. Tool-call models (observed on Qwen) often
+  // REPEAT their pre-tool preamble verbatim as the first paragraph of the
+  // post-tool continuation — "Let me quickly check X…" appears before the
+  // search AND again after it, which reads as a doubled reply in chat.
+  // Strip any leading paragraph already shown earlier in this same turn.
+  const shownTexts: string[] = [];
 
   for (let iter = 0; iter < maxIters; iter++) {
     if (signal?.aborted) return { stop: "aborted" };
@@ -128,8 +134,20 @@ export async function runTurn(opts: TurnOptions): Promise<TurnOutcome> {
     // sequential by design: each iteration feeds on the previous result
     const res = await streamChat(cfg, opts.system, compressForWire(history), TOOL_DEFS, wrapped, signal);
 
+    let msgText = streamedText;
+    if (msgText.trim()) {
+      const t = msgText.trimStart();
+      for (const prev of shownTexts) {
+        if (t.startsWith(prev)) {
+          msgText = t.slice(prev.length).replace(/^[ \t]*\n+/, "");
+          break;
+        }
+      }
+      shownTexts.push(streamedText.trim());
+    }
+
     const parts: Msg["parts"] = [];
-    if (streamedText) parts.push({ type: "text", text: streamedText });
+    if (msgText.trim() || res.toolCalls.length > 0) parts.push({ type: "text", text: msgText });
     for (const tc of res.toolCalls)
       parts.push({ type: "tool_use", id: tc.id, name: tc.name, argsJson: tc.argsJson });
     history.push({ role: "assistant", parts, meta: { ts: Date.now(), model: cfg.model } });
