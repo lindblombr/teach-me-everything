@@ -42,6 +42,19 @@ const MAX_FIX_ROUNDS = 2;
 const SMOKE_SCRIPT = `
 (function(){
   try{parent.postMessage({__tmeProbe:1,at:Date.now()},"*");}catch(e){} /* channel probe: no timers, no DOM — if THIS doesn't reach the parent, the message channel itself is the failure */
+  /* autofit: report natural content height so the embedder sizes the iframe to
+     the widget instead of forcing inner scrolling (4px dead-band + child-side
+     memory stops vh-layout resize oscillation) */
+  var lastH=-1;
+  function reportH(){try{
+    var d=document.documentElement,b=document.body;
+    var h=Math.max(d?d.scrollHeight:0,d?d.offsetHeight:0,b?b.scrollHeight:0,b?b.offsetHeight:0);
+    if(h>0&&Math.abs(h-lastH)>=4){lastH=h;parent.postMessage({__tmeHeight:h},"*");}
+  }catch(e){}}
+  reportH();
+  addEventListener("load",reportH);
+  addEventListener("resize",reportH);
+  if(window.ResizeObserver){try{new ResizeObserver(reportH).observe(document.documentElement);}catch(e){}}
   var R={errors:[],controls:0,checked:0,mutations:0,canvas:false,animating:false,canvasResponded:false,instructions:false,completed:false};
   window.addEventListener('error',function(e){if(R.errors.length<3)R.errors.push(String(e.message||'error').slice(0,160));});
   window.addEventListener('unhandledrejection',function(e){if(R.errors.length<3)R.errors.push('promise: '+String(e.reason).slice(0,140));});
@@ -207,8 +220,14 @@ export const WidgetFrame = memo(function WidgetFrame({
   // scripts, wry's navigation layer + srcdoc/blob special cases). A custom
   // scheme with real URL + our own response headers sidesteps all of it.
   // Web build keeps srcdoc — it verifiably works there (browser harness green).
+  // Content-driven iframe height, reported by the child (see autofit in
+  // SMOKE_SCRIPT). The fixed 440px frame forced taller widgets to scroll
+  // *inside* the widget box — the user should never scroll within a widget;
+  // the chat scrolls instead. +2px absorbs subpixel bottoms.
+  const [frameH, setFrameH] = useState<number | null>(null);
   const [childSrc, setChildSrc] = useState<{ key: string; url?: string; doc?: string } | null>(null);
   useEffect(() => {
+    setFrameH(null); // new document → new natural height
     if (!isTauri) {
       setChildSrc({ key: srcDoc, doc: srcDoc });
       return;
@@ -308,6 +327,13 @@ export const WidgetFrame = memo(function WidgetFrame({
         traceUI({ ev: "widget", stage: "child_hello", traceId });
         return;
       }
+      if (e.data && typeof (e.data as { __tmeHeight?: unknown }).__tmeHeight === "number") {
+        const frame = iframeRef.current;
+        const h = (e.data as { __tmeHeight: number }).__tmeHeight;
+        if (frame && e.source === frame.contentWindow && h >= 80 && h <= 4000)
+          setFrameH(h + 2);
+        return;
+      }
       if (!e.data || (e.data as { __tmeSmoke?: unknown }).__tmeSmoke === undefined) return;
       const frame = iframeRef.current;
       if (!frame || e.source !== frame.contentWindow) {
@@ -388,6 +414,7 @@ export const WidgetFrame = memo(function WidgetFrame({
           src={childSrc.url}
           srcDoc={childSrc.doc}
           className="widget-iframe"
+          style={frameH ? { height: frameH + "px" } : undefined}
           onLoad={() => {
             loadN.current += 1;
             if (status.s === "checking")
