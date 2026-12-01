@@ -154,6 +154,11 @@ const SMOKE_SCRIPT = `
 export function wrap(html: string): string {
   const isDoc = /<html[\s>]/i.test(html.slice(0, 400));
   const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:;">`;
+  // Scrollbars inside a widget are always a bug: the frame is supposed to fit
+  // the content. When a transient mismatch does occur, a visible V-scrollbar
+  // steals 15px of width and breeds a phantom H-scrollbar on top. Hide them in
+  // the child (the parent's fit logic remains the real fix).
+  const barless = `<style>::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}html{scrollbar-width:none!important}</style>`;
   // smoke harness goes in <head> BEFORE any widget script, so its
   // window.onerror catches load-time errors too (fixture-proven).
   const smoke = `<script>${SMOKE_SCRIPT}</script>`;
@@ -167,10 +172,10 @@ export function wrap(html: string): string {
   const guard = `<script>(function(){function scrub(){["tme-wm","tme-wm-badge","tme-wm-style"].forEach(function(i){var e=document.getElementById(i);if(e&&e.parentNode)e.parentNode.removeChild(e);});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',scrub);else scrub();})();</script>`;
   if (isDoc) {
     return html
-      .replace(/<head([^>]*)>/i, `<head$1>${csp}${smoke}`)
+      .replace(/<head([^>]*)>/i, `<head$1>${csp}${barless}${smoke}`)
       .replace(/<\/body>/i, `${guard}</body>`);
   }
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${csp}${smoke}</head><body style="margin:0;font-family:system-ui,sans-serif;color:#e6e9f0;background:#10131a">${html}${guard}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${csp}${barless}${smoke}</head><body style="margin:0;font-family:system-ui,sans-serif;color:#e6e9f0;background:#10131a">${html}${guard}</body></html>`;
 }
 
 type Status =
@@ -242,6 +247,9 @@ export const WidgetFrame = memo(function WidgetFrame({
   const [wrapW, setWrapW] = useState(0); // live pane content width (RO-driven)
   const [swNat, setSwNat] = useState(0); // frozen natural content width (see lock below)
   const swNatRef = useRef(0);
+  const wGen = useRef(0); // increments whenever the iframe's APPLIED width changes
+  const lastAppliedW = useRef("");
+  const wGenAtLock = useRef(0);
   // The child only speaks when ITS numbers change — a fixed-width box inside a
   // fluid iframe says nothing when the pane shrinks around it. So the parent
   // watches the CONTAINER (the iframe box may be scaled past it) and re-judges
@@ -272,6 +280,8 @@ export const WidgetFrame = memo(function WidgetFrame({
     setWideNow(0);
     swRepRef.current = 0;
     swNatRef.current = 0;
+    wGen.current = 0;
+    wGenAtLock.current = -1;
     setSwNat(0);
     if (!isTauri) {
       setChildSrc({ key: srcDoc, doc: srcDoc });
@@ -391,10 +401,24 @@ export const WidgetFrame = memo(function WidgetFrame({
           // honest ask; later claims are conditioned on our own widening.
           if (swNatRef.current === 0 && sw <= 4000) {
             swNatRef.current = Math.round(sw);
-            setSwNat(swNatRef.current);
+            setSwNat(swNatRef.current); // the effect below notices the applied
+                                        // width changing and bumps the gen
           }
         }
         setWideNow(isWide ? Math.round(sw as number) : 0); // honesty note tracks width even after locks
+        // Width changed under the lock: the ONE legitimate reason for a
+        // locked widget to re-report — its layout reflowed at natural width
+        // (e.g. tall-when-narrow → shorter-when-wide). Release the lock once
+        // per width generation and let it settle fresh at the new width.
+        if (hLock.current && wGen.current !== wGenAtLock.current) {
+          hLock.current = false;
+          hClimb.current = 0;
+          slopeRun.current = 0;
+          hFirst.current = -1; // settle from post-reflow reports only
+          lastRep.current = 0;
+          lastFrameAtRep.current = 0;
+          traceUI({ ev: "widget", stage: "height_unlock", traceId, gen: wGen.current, fit });
+        }
         if (h < 80 || h > 4000 || hLock.current) return;
         if (isWide) wideSeenRef.current = true;
         const F = frame.clientHeight;
@@ -411,6 +435,7 @@ export const WidgetFrame = memo(function WidgetFrame({
         slopeRun.current = slopeLikely ? slopeRun.current + 1 : 0;
         if (slopeRun.current >= 2) {
           hLock.current = true; // height tracks the viewport, not the content
+          wGenAtLock.current = wGen.current;
           // Settle at the FIRST COMPACT report — the height the widget asked
           // for before any chase. (Settling to pane visible height looked
           // "flush" but over-sized vh-tailed widgets to 890+px; user: too tall.)
@@ -430,6 +455,7 @@ export const WidgetFrame = memo(function WidgetFrame({
         hClimb.current = refit ? hClimb.current + 1 : 0;
         if (hClimb.current >= 6) {
           hLock.current = true; // viewport-following content: stop chasing it
+          wGenAtLock.current = wGen.current;
           const settle = Math.max(80, hFirst.current > 0 ? hFirst.current : h);
           hApplied.current = settle;
           setFrameH(settle + 2);
