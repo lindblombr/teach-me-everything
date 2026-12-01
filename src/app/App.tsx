@@ -20,6 +20,7 @@ import {
 } from "./settings";
 import { renderMarkdown } from "./markdown";
 import { WidgetFrame } from "./WidgetFrame";
+import { GlossLayer } from "./gloss";
 
 type Streaming = { live: string; tool: string } | null;
 
@@ -334,6 +335,25 @@ export default function App() {
           }}
           busy={!!streaming}
           onStop={() => abortRef.current?.abort()}
+        />
+
+        <GlossLayer
+          containerRef={scrollRef}
+          getCtx={(sentence) => ({
+            learnerHint: curricula.map((c) => c.learner).filter(Boolean).join("; "),
+            recentContext:
+              sentence +
+              "\n" +
+              (session?.msgs ?? [])
+                .slice(-3)
+                .map((m) => m.parts.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join(" "))
+                .join(" ")
+                .slice(-900),
+          })}
+          onTeach={(word) => {
+            if (streaming) return;
+            send(`What does "${word}" mean? Teach me the word itself — not just a dictionary definition — the way it is being used here.`);
+          }}
         />
       </main>
 

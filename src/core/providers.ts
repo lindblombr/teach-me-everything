@@ -30,7 +30,8 @@ export async function streamChat(
   msgs: Msg[],
   tools: ToolDef[],
   handlers: StreamHandlers,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  opts?: { firstByteMs?: number }
 ): Promise<StreamResult> {
   // Trace tape: every model call is a request/response pair in model.jsonl.
   // cfg.apiKey never enters the payload; text is accumulated via the wrapped
@@ -56,8 +57,8 @@ export async function streamChat(
   try {
     const res =
       cfg.kind === "anthropic"
-        ? await anthropicStream(cfg, system, msgs, tools, wrapped, signal)
-        : await openaiStream(cfg, system, msgs, tools, wrapped, signal);
+        ? await anthropicStream(cfg, system, msgs, tools, wrapped, signal, opts?.firstByteMs)
+        : await openaiStream(cfg, system, msgs, tools, wrapped, signal, opts?.firstByteMs);
     traceModel({
       ev: "response",
       ms: Date.now() - t0,
@@ -109,7 +110,8 @@ async function post(
   url: string,
   headers: Record<string, string>,
   body: unknown,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  firstByteMs?: number
 ): Promise<Response> {
   let res: Response;
   const ctrl = new AbortController();
@@ -118,8 +120,11 @@ async function post(
     if (signal.aborted) byUser = true;
     else signal.addEventListener("abort", () => { byUser = true; ctrl.abort(); }, { once: true });
   }
-  // Headers must arrive within 20s; a live stream may run for minutes after that.
-  const timer = setTimeout(() => ctrl.abort(), 20000);
+  // Headers must arrive promptly; a live stream may run for minutes after
+  // that. Default 20 s; hover-gloss raises it because a cold-loading thinking
+  // model legitimately spends longer than 20 s before its first byte.
+  const firstByte = firstByteMs ?? 20000;
+  const timer = setTimeout(() => ctrl.abort(), firstByte);
   try {
     res = await fetch(url, {
       method: "POST",
@@ -130,7 +135,7 @@ async function post(
   } catch (e) {
     if (byUser) throw e;
     if (e instanceof Error && e.name === "AbortError") {
-      throw new Error(`The endpoint did not respond within 20s (${url}). It may be down, overloaded, or unreachable from this machine.`);
+      throw new Error(`The endpoint did not respond within ${Math.round(firstByte / 1000)}s (${url}). It may be down, overloaded, or unreachable from this machine.`);
     }
     throw connectError(url, e);
   } finally {
@@ -186,7 +191,8 @@ async function anthropicStream(
   msgs: Msg[],
   tools: ToolDef[],
   h: StreamHandlers,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  fb?: number
 ): Promise<StreamResult> {
   const base = (cfg.baseUrl || "https://api.anthropic.com").replace(/\/$/, "");
   const url = /\/v1$|\/v1\/?$/.test(base) ? `${base}/messages` : `${base}/v1/messages`;
@@ -208,7 +214,8 @@ async function anthropicStream(
       "anthropic-dangerous-direct-browser-access": "true",
     },
     body,
-    signal
+    signal,
+    fb
   );
 
   const toolCalls: (ToolCall & { blockIndex: number })[] = [];
@@ -312,7 +319,8 @@ async function openaiStream(
   msgs: Msg[],
   tools: ToolDef[],
   h: StreamHandlers,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  fb?: number
 ): Promise<StreamResult> {
   const base = (cfg.baseUrl || "https://api.openai.com/v1").replace(/\/$/, "");
   const url = /\/chat\/completions$/.test(base) ? base : `${base}/chat/completions`;
@@ -330,7 +338,7 @@ async function openaiStream(
       : undefined,
     ...cfg.extraBody,
   };
-  const res = await post(url, { authorization: `Bearer ${cfg.apiKey ?? "none"}` }, body, signal);
+  const res = await post(url, { authorization: "Bearer " + (cfg.apiKey ?? "none") }, body, signal, fb);
 
   // accumulate by tool_call index (ids can be null in some servers' first chunk)
   const acc = new Map<number, ToolCall>();

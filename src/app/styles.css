@@ -217,6 +217,23 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .visual-card-go { margin-left: auto; font-size: 12px; color: var(--accent-2); }
 .visual-card.building { cursor: default; color: var(--fg-dim); border-style: solid; }
 
+/* ── hover gloss tooltip ── */
+.gloss-tip {
+  position: fixed; z-index: 90; max-width: 280px; width: max-content;
+  background: var(--panel-2); border: 1px solid var(--accent); border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .5); padding: 9px 12px; font-size: 13px; line-height: 1.45;
+  pointer-events: none; animation: gloss-in .12s ease-out;
+}
+@keyframes gloss-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+.gloss-word { font-weight: 700; color: var(--accent-2); margin-right: 7px; }
+.gloss-def { color: var(--fg); }
+.gloss-def.loading { color: var(--fg-dim); font-style: italic; }
+.gloss-teach {
+  display: block; margin-top: 7px; font: inherit; font-size: 11.5px; cursor: pointer;
+  background: none; border: none; color: var(--accent-2); padding: 0; pointer-events: auto;
+}
+.gloss-teach:hover { text-decoration: underline; }
+
 /* ── composer ── */
 .composer {
   display: flex; gap: 10px; align-items: flex-end;
