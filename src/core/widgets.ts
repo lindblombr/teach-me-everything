@@ -24,6 +24,8 @@ export type SmokeReport = {
   animating: boolean;
   /** canvas pixels changed after a synthetic pointer drag */
   canvasResponded: boolean;
+  /** content is wider than the frame (horizontal overflow → horizontal scrollbar) */
+  wide?: boolean;
   /** a visible imperative instruction is present ("Try…", "Drag…", …) */
   instructions: boolean;
   /** harness reached its own finish line; false = watchdog fired (hang/crash) */
@@ -43,6 +45,7 @@ export function lintWidgetHtml(html: string): string[] {
   hit(/<form|target\s*=\s*["']_top/, "uses a form/top-target navigation — not allowed");
   hit(/\b(?:alert|confirm|prompt)\s*\(/, "uses alert/confirm/prompt — blocked in the sandbox; show feedback inside the widget instead");
   hit(/document\.write/, "uses document.write — breaks the harness; build DOM with createElement instead");
+  hit(/100\s*(?:vh|dvh|svh|lvh)/i, "uses viewport-height units (100vh) — the frame auto-sizes to content, and vh units make it chase the viewport in a grow loop; use natural content height");
   if (!/<canvas|<button|<input|<select|<textarea|role\s*=\s*["']button["']/i.test(html)) {
     issues.push("no <canvas>/<button>/<input>/<select> anywhere — the smoke test will read it as non-interactive; give the learner something to poke");
   }
@@ -68,6 +71,9 @@ export function evaluateSmoke(r: SmokeReport): string[] {
   if (!r.instructions) {
     why.push("no visible instruction — the learner can't tell what to do; add a short 'Try: …' line near the controls");
   }
+  if (r.wide) {
+    why.push("content overflows the frame horizontally (horizontal scrollbar) — layout must be fluid: no fixed widths above ~540px, canvas/svg need style=\"max-width:100%\"");
+  }
   return why;
 }
 
@@ -83,6 +89,7 @@ Hard requirements the next version must satisfy:
 4. One short visible instruction line telling the learner exactly what to do, starting with an imperative verb: "Try:", "Drag:", "Click:" …
 5. Self-contained: inline CSS/JS only, no external URLs, no fetch, no storage, no alert(), never touches window.top/parent.
 6. Keep it teaching the same concept; do not embed answers to questions the tutor may ask.
+7. Fits the frame with NO scrollbars: fluid layout, nothing wider than ~540px (canvas/svg/img: style="max-width:100%"), and no 100vh/height:100% anywhere — the frame sizes to the content's natural height.
 
 Reply with the complete fixed document fenced exactly as:
 \`\`\`widget

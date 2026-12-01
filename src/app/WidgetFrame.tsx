@@ -49,16 +49,16 @@ const SMOKE_SCRIPT = `
   function reportH(){try{
     var d=document.documentElement,b=document.body;
     var h=Math.max(d?d.scrollHeight:0,d?d.offsetHeight:0,b?b.scrollHeight:0,b?b.offsetHeight:0);
-    if(h>0&&Math.abs(h-lastH)>=4){lastH=h;parent.postMessage({__tmeHeight:h},"*");}
+    if(h>0&&Math.abs(h-lastH)>=4){lastH=h;parent.postMessage({__tmeHeight:h,__tmeScrollW:Math.max(d?d.scrollWidth:0,b?b.scrollWidth:0)},"*");}
   }catch(e){}}
   reportH();
   addEventListener("load",reportH);
   addEventListener("resize",reportH);
   if(window.ResizeObserver){try{new ResizeObserver(reportH).observe(document.documentElement);}catch(e){}}
-  var R={errors:[],controls:0,checked:0,mutations:0,canvas:false,animating:false,canvasResponded:false,instructions:false,completed:false};
+  var R={errors:[],controls:0,checked:0,mutations:0,canvas:false,animating:false,canvasResponded:false,instructions:false,completed:false,wide:false};
   window.addEventListener('error',function(e){if(R.errors.length<3)R.errors.push(String(e.message||'error').slice(0,160));});
   window.addEventListener('unhandledrejection',function(e){if(R.errors.length<3)R.errors.push('promise: '+String(e.reason).slice(0,140));});
-  function send(){try{parent.postMessage({__tmeSmoke:R},'*');}catch(e){}}
+  function send(){try{var d=document.documentElement;R.wide=d.scrollWidth>d.clientWidth+2;parent.postMessage({__tmeSmoke:R},'*');}catch(e){}}
   function mine(rec){
     var t=rec.target;var el=t&&(t.nodeType===1?t:t.parentElement);
     if(el&&el.closest&&el.closest('#tme-wm,#tme-wm-badge,#tme-wm-style'))return false;
@@ -225,9 +225,23 @@ export const WidgetFrame = memo(function WidgetFrame({
   // *inside* the widget box — the user should never scroll within a widget;
   // the chat scrolls instead. +2px absorbs subpixel bottoms.
   const [frameH, setFrameH] = useState<number | null>(null);
+  // Growth-loop guard: widgets whose layout follows the viewport (height:100%,
+  // min-height:vh) grow every time we grow — report→stretch→report forever.
+  // Six consecutive climbs ≥4px each ⇒ viewport-locked content: freeze compact
+  // (that content fits its viewport by definition) and stop chasing.
+  const hLock = useRef(false);
+  const hClimb = useRef(0);
+  const hApplied = useRef(0);
+  const hFirst = useRef(-1);
+  const autofitTraced = useRef(false);
   const [childSrc, setChildSrc] = useState<{ key: string; url?: string; doc?: string } | null>(null);
   useEffect(() => {
     setFrameH(null); // new document → new natural height
+    hLock.current = false;
+    hClimb.current = 0;
+    hApplied.current = 0;
+    hFirst.current = -1;
+    autofitTraced.current = false;
     if (!isTauri) {
       setChildSrc({ key: srcDoc, doc: srcDoc });
       return;
@@ -330,8 +344,32 @@ export const WidgetFrame = memo(function WidgetFrame({
       if (e.data && typeof (e.data as { __tmeHeight?: unknown }).__tmeHeight === "number") {
         const frame = iframeRef.current;
         const h = (e.data as { __tmeHeight: number }).__tmeHeight;
-        if (frame && e.source === frame.contentWindow && h >= 80 && h <= 4000)
-          setFrameH(h + 2);
+        const sw = (e.data as { __tmeScrollW?: unknown }).__tmeScrollW;
+        if (!frame || e.source !== frame.contentWindow || h < 80 || h > 4000 || hLock.current) return;
+        if (h >= hApplied.current + 4) {
+          hClimb.current += 1;
+          if (hClimb.current >= 6) {
+            hLock.current = true; // viewport-locked content: stop chasing it
+            const back = Math.max(80, hFirst.current); // snap back to the compact measurement
+            hApplied.current = back;
+            setFrameH(back + 2);
+            traceUI({ ev: "widget", stage: "height_lock", traceId, h: back, chased_to: h });
+            return;
+          }
+        } else {
+          hClimb.current = 0;
+        }
+        if (hFirst.current < 0) hFirst.current = h;
+        hApplied.current = h;
+        setFrameH(h + 2);
+        if (!autofitTraced.current) {
+          autofitTraced.current = true;
+          traceUI({
+            ev: "widget", stage: "autofit", traceId, h,
+            sw: typeof sw === "number" ? sw : undefined,
+            wide: typeof sw === "number" && frame.clientWidth > 0 && sw > frame.clientWidth + 2,
+          });
+        }
         return;
       }
       if (!e.data || (e.data as { __tmeSmoke?: unknown }).__tmeSmoke === undefined) return;
