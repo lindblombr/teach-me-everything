@@ -24,8 +24,11 @@ export function widgetDocId(s: string): string {
  *  - iframe sandbox="allow-scripts" only → opaque origin: no localStorage,
  *    no top-frame access, no forms, no popups, no same-origin data.
  *  - CSP meta inside the doc: no external loads, no framing, no fetching.
- *  - Watermark overlay: fixed, pointer-events:none, high z-index, re-injected
- *    on a timer — a deterrence layer, not an enforcement layer (documented).
+ *  - Watermark overlay: REMOVED (Dec 2026). Under the app's CSS zoom,
+ *    position:fixed inside the iframe anchored to the zoom-inflated viewport
+ *    and fabricated phantom scroll overflow — it made widgets measure super
+ *    tall and bred horizontal scrollbars. Injected content scrubs stray
+ *    #tme-wm* nodes a model may still emit from habit.
  *  - ACCEPTANCE HARNESS (injected below): the widget is mounted, every
  *    control is clicked/dragged, and we measure JS errors, real DOM/pixel
  *    response, and whether an instruction is visible. Failures auto-trigger
@@ -152,33 +155,16 @@ export function wrap(html: string): string {
   const isDoc = /<html[\s>]/i.test(html.slice(0, 400));
   const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:;">`;
   // smoke harness goes in <head> BEFORE any widget script, so its
-  // window.onerror catches load-time errors too (fixture-proven);
-  // the watermark stays at the body end — it needs nodes to exist.
+  // window.onerror catches load-time errors too (fixture-proven).
   const smoke = `<script>${SMOKE_SCRIPT}</script>`;
-  const guard = `
-<style id="tme-wm-style">
-  #tme-wm{position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important;
-    background:repeating-linear-gradient(135deg,transparent 0 340px,rgba(140,150,170,.06) 340px 341px);}
-  #tme-wm-badge{position:fixed!important;right:8px!important;top:8px!important;z-index:2147483647!important;
-    pointer-events:none!important;font:600 9px/1.4 system-ui,sans-serif!important;letter-spacing:.09em!important;
-    text-transform:uppercase!important;color:rgba(160,170,190,.6)!important;
-    background:rgba(10,14,22,.55)!important;border:1px solid rgba(160,170,190,.2)!important;
-    padding:3px 7px!important;border-radius:6px!important;max-width:46%!important;text-align:right!important;}
-</style>
-<script>
-(function(){
-  function paint(){
-    if(!document.getElementById('tme-wm')){var o=document.createElement('div');o.id='tme-wm';document.body&&document.body.appendChild(o);}
-    var b=document.getElementById('tme-wm-badge');
-    if(!b&&document.body){b=document.createElement('div');b.id='tme-wm-badge';document.body.appendChild(b);}
-    if(b)b.textContent='Teach Me Everything · concept illustration · not learner work';
-    var st=document.getElementById('tme-wm-style');
-    if(st&&!document.head.contains(st))document.head.appendChild(st);
-  }
-  if (document.readyState==='loading')document.addEventListener('DOMContentLoaded',paint);else paint();
-  setInterval(paint,800);
-})();
-</script>`;
+  // The watermark overlay is DROPPED (user call, Dec 2026): position:fixed
+  // inside the iframe anchors to the zoom-inflated viewport under the app's
+  // CSS zoom — the overlay extended past the visible corner, inflating the
+  // child's scrollWidth/scrollHeight with phantom overflow. That fed the
+  // autofit loop huge heights ("super tall") and bred horizontal scrollbars.
+  // This guard now only STRIPS any watermark nodes a model emitted from
+  // habit (older prompts mentioned the stamp).
+  const guard = `<script>(function(){function scrub(){["tme-wm","tme-wm-badge","tme-wm-style"].forEach(function(i){var e=document.getElementById(i);if(e&&e.parentNode)e.parentNode.removeChild(e);});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',scrub);else scrub();})();</script>`;
   if (isDoc) {
     return html
       .replace(/<head([^>]*)>/i, `<head$1>${csp}${smoke}`)

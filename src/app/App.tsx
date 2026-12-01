@@ -303,7 +303,7 @@ export default function App() {
               </div>
               <p className="hero-note">
                 It never hands you answers — it guides you to produce them. Every visual is a teaching
-                illustration, watermarked, never submission-ready work.
+                illustration, never submission-ready work.
               </p>
             </div>
           )}
