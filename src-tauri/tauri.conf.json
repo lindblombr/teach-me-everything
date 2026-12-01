@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https: http://localhost:* http://127.0.0.1:* ws://localhost:*; frame-src 'self' blob:; img-src 'self' data: https:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'; worker-src 'self' blob:; child-src blob:"
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https: http://localhost:* http://127.0.0.1:* ws://localhost:*; frame-src 'self' blob: widget:; img-src 'self' data: https:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'; worker-src 'self' blob:; child-src blob: widget:"
     }
   },
   "bundle": {

@@ -3,6 +3,19 @@ import type { Block } from "../core/blocks";
 import { evaluateSmoke, lintWidgetHtml, type SmokeReport } from "../core/widgets";
 import { traceUI } from "../core/trace";
 import { fixWidget } from "./doctor";
+import { isTauri, tauriWidgetPut } from "./tauri";
+
+/** Stable, collision-unlikely id for the stashed widget doc (FNV-1a 64-bit,
+ *  over the wrapped source; inputs are a few KB so cost is negligible). */
+export function widgetDocId(s: string): string {
+  let h1 = 0xcbf29ce484222325n;
+  const PRIME = 0x100000001b3n;
+  for (let i = 0; i < s.length; i++) {
+    h1 ^= BigInt(s.charCodeAt(i));
+    h1 = (h1 * PRIME) & 0xffffffffffffffffn;
+  }
+  return `w${s.length.toString(36)}-${h1.toString(36)}`;
+}
 
 /**
  * Sandboxed renderer for agent-generated HTML learning widgets.
@@ -187,21 +200,33 @@ export const WidgetFrame = memo(function WidgetFrame({
 
   const srcDoc = useMemo(() => wrap(html), [html]);
 
-  // Load via blob: URL, never the srcdoc attribute. Evidence (trace tape, v0.1,
-  // every widget the user opened ~10/10): srcdoc iframes inside the packaged
-  // WKWebView app fire only the initial about:blank phantom load at +0 ms and
-  // the real document NEVER loads — no child-hello probe ever reaches the
-  // parent — while the identical wrapped document loads and reports in every
-  // out-of-app WebKit harness (bare WKWebView, tauri-scheme parent, CSP via
-  // meta AND via response headers, wktest13-18). Something in the WRY/Tauri
-  // navigation layer refuses the about:srcdoc navigation; a blob: navigation
-  // (already allowed by frame-src) is an ordinary same-process scheme and
-  // survives. sandbox="allow-scripts" still makes the frame opaque-origin.
-  const [blobSrc, setBlobSrc] = useState<string | null>(null);
+  // Transport (desktop): the document is stashed in the Rust process
+  // (`widget_put`) and loaded as a plain `widget://localhost/<id>.html` URL.
+  // srcdoc AND blob both died inside the packaged WKWebView app (see the long
+  // comment in src-tauri/lib.rs run(): 10/10 widgets, markup-only, zero child
+  // scripts, wry's navigation layer + srcdoc/blob special cases). A custom
+  // scheme with real URL + our own response headers sidesteps all of it.
+  // Web build keeps srcdoc — it verifiably works there (browser harness green).
+  const [childSrc, setChildSrc] = useState<{ key: string; url?: string; doc?: string } | null>(null);
   useEffect(() => {
-    const url = URL.createObjectURL(new Blob([srcDoc], { type: "text/html" }));
-    setBlobSrc(url);
-    return () => URL.revokeObjectURL(url);
+    if (!isTauri) {
+      setChildSrc({ key: srcDoc, doc: srcDoc });
+      return;
+    }
+    let cancelled = false;
+    const id = widgetDocId(srcDoc);
+    tauriWidgetPut(id, srcDoc)
+      .then(() => {
+        if (!cancelled) setChildSrc({ key: id, url: `widget://localhost/${id}.html` });
+      })
+      .catch((e: unknown) => {
+        traceUI({ ev: "widget", stage: "widget_put_fail", traceId, err: String(e) });
+        if (!cancelled) setChildSrc({ key: srcDoc, doc: srcDoc }); // last-resort fallback
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [srcDoc]);
   const loadN = useRef(0);
 
@@ -354,19 +379,22 @@ export const WidgetFrame = memo(function WidgetFrame({
           also just explain this one with words; ask away.
         </div>
       )}
-      <iframe
-        ref={iframeRef}
-        key={srcDoc}
-        title="Learning widget"
-        sandbox="allow-scripts"
-        src={blobSrc ?? undefined}
-        className="widget-iframe"
-        onLoad={() => {
-          loadN.current += 1;
-          if (status.s === "checking")
-            traceUI({ ev: "widget", stage: "iframe_load", traceId, loadN: loadN.current });
-        }}
-      />
+      {childSrc && (
+        <iframe
+          ref={iframeRef}
+          key={childSrc.key}
+          title="Learning widget"
+          sandbox="allow-scripts"
+          src={childSrc.url}
+          srcDoc={childSrc.doc}
+          className="widget-iframe"
+          onLoad={() => {
+            loadN.current += 1;
+            if (status.s === "checking")
+              traceUI({ ev: "widget", stage: "iframe_load", traceId, loadN: loadN.current });
+          }}
+        />
+      )}
     </div>
   );
 });

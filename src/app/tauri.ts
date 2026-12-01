@@ -78,3 +78,8 @@ export const tauriToolInvoke: ToolInvoke = async (name, args) => {
     return `ERROR: ${name} failed: ${e instanceof Error ? e.message : String(e)}`;
   }
 };
+
+/** Stash a widget document in the Rust process for the `widget:` scheme. */
+export function tauriWidgetPut(id: string, html: string): Promise<number> {
+  return invoke<number>("widget_put", { id, html });
+}

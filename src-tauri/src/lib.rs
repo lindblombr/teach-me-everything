@@ -757,10 +757,81 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     Ok(menu)
 }
 
+// ── widget transport store ────────────────────────────────────
+// Bounded stash of generated widget documents, keyed by id, served by the
+// `widget:` URI scheme registered in run(). Insertion order is tracked so the
+// oldest documents prune first (cap ~32 — each full lesson widget is a few KB).
+static WIDGET_DOCS: std::sync::OnceLock<
+    std::sync::Mutex<(std::collections::VecDeque<String>, std::collections::HashMap<String, String>)>,
+> = std::sync::OnceLock::new();
+
+fn widget_docs(
+) -> &'static std::sync::Mutex<(std::collections::VecDeque<String>, std::collections::HashMap<String, String>)>
+{
+    WIDGET_DOCS.get_or_init(|| std::sync::Mutex::new((std::collections::VecDeque::new(), std::collections::HashMap::new())))
+}
+
+const WIDGET_DOC_CAP: usize = 32;
+
+#[tauri::command]
+fn widget_put(id: String, html: String) -> Result<usize, String> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("bad widget id".into());
+    }
+    let mut g = widget_docs().lock().map_err(|_| "poisoned".to_string())?;
+    if !g.1.contains_key(&id) {
+        g.0.push_back(id.clone());
+    }
+    let n = html.len();
+    g.1.insert(id, html);
+    while g.0.len() > WIDGET_DOC_CAP {
+        if let Some(old) = g.0.pop_front() {
+            g.1.remove(&old);
+        }
+    }
+    Ok(n)
+}
+
+fn widget_take(uri_path: &str) -> Option<String> {
+    let id = uri_path.trim_start_matches('/').trim_end_matches(".html");
+    widget_docs().lock().ok().and_then(|g| g.1.get(id).cloned())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
+        // Widget transport: generated widget HTML is served from this process
+        // over a dedicated `widget:` scheme. Rationale (trace-tape incident,
+        // v0.1): inside the packaged macOS app, inline scripts in srcdoc/blob
+        // child frames NEVER ran and real load events never fired — ~10/10
+        // widgets failed identically — while byte-identical documents load and
+        // report in every out-of-app WKWebView harness (wktest5-18: bare
+        // WKWebView, tauri-scheme parents, CSP via meta and header, both
+        // transports). Serving over a plain custom-scheme URL sidesteps every
+        // srcdoc/blob special case (wry cancels URL-less navigations, per
+        // wry-0.58 navigation.rs) and any CSP inheritance from the app page.
+        // Isolation is unchanged: iframes keep sandbox="allow-scripts".
+        .register_asynchronous_uri_scheme_protocol("widget", |_ctx, req, responder| {
+            let path = req.uri().path().to_string();
+            let resp = match widget_take(&path) {
+                Some(html) => tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .header("Cache-Control", "no-store")
+                    .body(html.into_bytes())
+                    .expect("static builder cannot fail"),
+                None => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Content-Type", "text/plain")
+                    .body(b"no such widget".to_vec())
+                    .expect("static builder cannot fail"),
+            };
+            responder.respond(resp);
+        })
         .on_menu_event(|app, event| {
             use tauri::Emitter;
             match event.id().as_ref() {
@@ -814,7 +885,8 @@ pub fn run() {
             secret_del,
             trace_append,
             trace_dir,
-            trace_reveal
+            trace_reveal,
+            widget_put
         ])
         .run(tauri::generate_context!())
         .expect("error while running Teach Me Everything");
@@ -823,6 +895,26 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn widget_transport_store_prune_and_serve() {
+        for i in 0..(WIDGET_DOC_CAP + 8) {
+            widget_put(format!("w{i}"), format!("<html>{i}</html>")).unwrap();
+        }
+        {
+            let g = widget_docs().lock().unwrap();
+            assert_eq!(g.1.len(), WIDGET_DOC_CAP, "bounded stash");
+            assert!(g.1.contains_key(&format!("w{}", WIDGET_DOC_CAP + 7)), "newest kept");
+            assert!(!g.1.contains_key("w0"), "oldest pruned");
+        }
+        assert_eq!(
+            widget_take(&format!("/w{}.html", WIDGET_DOC_CAP + 7)).unwrap(),
+            format!("<html>{}</html>", WIDGET_DOC_CAP + 7)
+        );
+        assert!(widget_take("/missing.html").is_none());
+        assert!(widget_put("bad/id".into(), "x".into()).is_err());
+        assert!(widget_put("".into(), "x".into()).is_err());
+    }
 
     #[test]
     fn entity_and_tag_stripping() {
