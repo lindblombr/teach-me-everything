@@ -716,6 +716,29 @@ fn try_menu_item(
     }
 }
 
+/// Item with a native key equivalent. WKWebView swallows Cmd+/Cmd- before
+/// JS keydown ever fires (its reserved page-zoom keys), so a JS-only handler
+/// cannot own these in the packaged app — the label promised ⌘+ while nothing
+/// was bound. Native accelerator -> menu event -> font_cmd is the path that
+/// actually works; bumpFont dedupes any double-fire from the JS fallback.
+fn try_menu_item_acc(
+    app: &tauri::App,
+    id: &str,
+    text: &str,
+    accel: &str,
+) -> Option<tauri::menu::MenuItem<tauri::Wry>> {
+    let built = tauri::menu::MenuItemBuilder::with_id(id, text)
+        .accelerator(accel)
+        .build(app);
+    match built {
+        Ok(m) => Some(m),
+        Err(e) => {
+            eprintln!("[menu] accelerator {accel:?} failed for {text:?}: {e}; binding without it");
+            try_menu_item(app, id, text)
+        }
+    }
+}
+
 /// Full menu bar (App/Edit/Window are required once we replace the default:
 /// otherwise Edit loses Copy/Paste and macOS loses Quit). Font-size items
 /// carry no native accelerator on purpose — menu clicks land as events and
@@ -729,9 +752,11 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     } else {
         ("Increase Font Ctrl++", "Decrease Font Ctrl+-", "Reset Font Ctrl+0")
     };
-    let up = try_menu_item(app, "font_up", up_lbl);
-    let down = try_menu_item(app, "font_down", down_lbl);
-    let reset = try_menu_item(app, "font_reset", reset_lbl);
+    let up = try_menu_item_acc(app, "font_up", up_lbl, "CmdOrCtrl+Plus");
+    // Bare Cmd+= (no Shift) is covered by the always-on JS keydown handler;
+    // muda here has no hidden-item API, and bumpFont dedupes the overlap.
+    let down = try_menu_item_acc(app, "font_down", down_lbl, "CmdOrCtrl+Minus");
+    let reset = try_menu_item_acc(app, "font_reset", reset_lbl, "CmdOrCtrl+0");
 
     let mut view = SubmenuBuilder::new(app, "View");
     if let Some(i) = &up {

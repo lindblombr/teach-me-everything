@@ -21,12 +21,16 @@ import {
 import { renderMarkdown } from "./markdown";
 import { WidgetFrame } from "./WidgetFrame";
 import { GlossLayer } from "./gloss";
+import appIcon from "./assets/appicon.png";
 
 type Streaming = { live: string; tool: string } | null;
 
 export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [showSettings, setShowSettings] = useState(false);
+  const [navOpen, setNavOpen] = useState(false); // circular-icon session menu
+  const [allSessionsOpen, setAllSessionsOpen] = useState(false);
+  const navRef = useRef<HTMLDivElement>(null);
   const [list, setList] = useState<Session[]>([]);
   const [session, setSession] = useState<Session | null>(null);
   const [streaming, setStreaming] = useState<Streaming>(null);
@@ -41,6 +45,23 @@ export default function App() {
   sessionRef.current = session;
 
   const refreshList = useCallback(async () => setList(await sessionStore.list()), []);
+  useEffect(() => {
+    if (!navOpen) return;
+    const off = (e: MouseEvent) => {
+      if (navRef.current && !navRef.current.contains(e.target as Node)) setNavOpen(false);
+    };
+    document.addEventListener("mousedown", off);
+    return () => document.removeEventListener("mousedown", off);
+  }, [navOpen]);
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setNavOpen(false);
+      setAllSessionsOpen(false);
+    };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, []);
   useEffect(() => {
     refreshList();
   }, [refreshList]);
@@ -248,47 +269,58 @@ export default function App() {
       style={{ "--sw": `${layout.sw}px`, "--rw": panelOpen ? `${layout.rw}px` : "0px", "--rr": panelOpen ? "5px" : "0px" } as CSSProperties}
     >
       <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark">🎓</span>
+        <div className="brand" ref={navRef}>
+          <button
+            className={`nav-orb${navOpen ? " open" : ""}`}
+            title="Lessons — start new or open recent"
+            onClick={() => setNavOpen((v) => !v)}
+          >
+            <img src={appIcon} alt="" />
+          </button>
           <div>
             <div className="brand-name">Teach Me Everything</div>
             <div className="brand-sub">guided · multimodal · grounded</div>
           </div>
-        </div>
-        <button
-          className="btn new-chat"
-          onClick={() => {
-            setSession(null);
-            sessionRef.current = null;
-          }}
-        >
-          + New lesson
-        </button>
-        <div className="session-list">
-          {list.map((s) => (
-            <div
-              key={s.id}
-              className={`session-item ${session?.id === s.id ? "active" : ""}`}
-              onClick={() => selectSession(s.id)}
-            >
-              <div className="session-title">{s.title}</div>
-              <div className="session-meta">
-                {new Date(s.updatedAt).toLocaleDateString()} · {s.model?.model ?? ""}
-              </div>
+          {navOpen && (
+            <div className="nav-menu">
               <button
-                className="session-del"
-                title="Delete"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  deleteSession(s.id);
+                className="nav-item nav-new"
+                onClick={() => {
+                  setSession(null);
+                  sessionRef.current = null;
+                  setNavOpen(false);
                 }}
               >
-                ✕
+                ✨ Learn something new…
               </button>
+              <div className="nav-sep" />
+              {list.slice(0, 10).map((s, i) => (
+                <button
+                  key={s.id}
+                  className={`nav-item${session?.id === s.id ? " active" : ""}`}
+                  onClick={() => {
+                    selectSession(s.id);
+                    setNavOpen(false);
+                  }}
+                  title={s.title}
+                >
+                  <span className="nav-item-title">{i + 1}. {s.title}</span>
+                  <span className="nav-item-meta">{new Date(s.updatedAt).toLocaleDateString()}</span>
+                </button>
+              ))}
+              {!list.length && <div className="nav-empty">No lessons yet — start one.</div>}
+              {list.length > 10 && (
+                <>
+                  <div className="nav-sep" />
+                  <button className="nav-item" onClick={() => { setAllSessionsOpen(true); setNavOpen(false); }}>
+                    🗂️ All {list.length} past sessions…
+                  </button>
+                </>
+              )}
             </div>
-          ))}
-          {!list.length && <div className="empty-note">No sessions yet — ask to learn anything.</div>}
+          )}
         </div>
+
         <div className="side-curr">
           <h2 className="side-curr-h">Curriculum</h2>
           {!curricula.length ? (
@@ -352,6 +384,7 @@ export default function App() {
         </div>
 
         <Composer
+          fresh={visibleMsgs.length === 0}
           value={input}
           onChange={setInput}
           onSend={() => {
@@ -440,6 +473,44 @@ export default function App() {
         )}
       </aside>
 
+      {allSessionsOpen && (
+        <div className="modal-backdrop" onClick={() => setAllSessionsOpen(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h2>All sessions</h2>
+              <button className="modal-x" onClick={() => setAllSessionsOpen(false)}>✕</button>
+            </div>
+            <div className="modal-list">
+              {list.map((s) => (
+                <div
+                  key={s.id}
+                  className={`session-item${session?.id === s.id ? " active" : ""}`}
+                  onClick={() => {
+                    selectSession(s.id);
+                    setAllSessionsOpen(false);
+                  }}
+                >
+                  <div className="session-title">{s.title}</div>
+                  <div className="session-meta">
+                    {new Date(s.updatedAt).toLocaleString()} · {s.msgs.length} msgs
+                  </div>
+                  <button
+                    className="session-del"
+                    title="Delete session"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteSession(s.id);
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+              {!list.length && <div className="empty-note">Nothing yet.</div>}
+            </div>
+          </div>
+        </div>
+      )}
       {showSettings && (
         <SettingsModal
           settings={settings}
@@ -681,12 +752,14 @@ function CurriculumCard({ c }: { c: Curriculum }) {
 // ─── composer & settings ───────────────────────────────────────────────────
 
 function Composer({
+  fresh,
   value,
   onChange,
   onSend,
   busy,
   onStop,
 }: {
+  fresh: boolean;
   value: string;
   onChange: (v: string) => void;
   onSend: () => void;
@@ -705,10 +778,11 @@ function Composer({
   }, [value]);
   return (
     <div className="composer">
+      <div className="composer-inner">
       <textarea
         ref={taRef}
         rows={1}
-        placeholder="Ask anything you want to learn…"
+        placeholder={fresh ? "Tell me what you want to learn…" : "Answer here…"}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
@@ -727,6 +801,7 @@ function Composer({
           ↑
         </button>
       )}
+      </div>
     </div>
   );
 }

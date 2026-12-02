@@ -34,7 +34,14 @@ export function applyStoredScale() {
 }
 
 /** Apply and persist the next scale for a direction; returns the new value. */
+let lastBump: { dir: string; at: number } = { dir: "", at: 0 };
 export function bumpFont(dir: "up" | "down" | "reset"): number {
+  // Both the native menu accelerator (menu event) and the JS keydown can
+  // fire for one physical keypress depending on engine/tab-focus; a repeat
+  // of the same direction within 300 ms is the same press, not two.
+  const now = Date.now();
+  if (dir === lastBump.dir && now - lastBump.at < 300) return loadScale();
+  lastBump = { dir, at: now };
   const cur = loadScale();
   const next =
     dir === "reset"
