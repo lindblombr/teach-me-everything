@@ -39,9 +39,9 @@ export type GlossWordHit = { word: string; sentence: string; x: number; y: numbe
 export type GlossSource = "chat" | "widget";
 
 /** A completed lookup — the Terminology pane's unit of memory. */
-export type GlossDefined = { word: string; def: string; sentence: string; src: GlossSource };
+export type GlossDefined = { word: string; def: string; sentence: string; src: GlossSource; sid: string };
 /** A lookup that has just armed (fill finished, model thinking). */
-export type GlossLookup = { word: string; sentence: string; src: GlossSource };
+export type GlossLookup = { word: string; sentence: string; src: GlossSource; sid: string };
 
 /** Widget frames reach the GlossLayer through this window-registered API —
  *  the sandbox's opaque origin makes parent-side caretRangeFromPoint blind
@@ -191,7 +191,9 @@ export function GlossLayer({
   onLookup,
   onProgress,
   onDefined,
+  sid,
 }: {
+  sid: string; // current session id — lookups belong to the session they started in
   containerRef: React.RefObject<HTMLDivElement | null>;
   getCtx: (sentence: string) => GlossCtx;
   /** Fill finished, lookup armed — open the Terminology card in "looking
@@ -204,10 +206,24 @@ export function GlossLayer({
 }) {
   const [hl, setHl] = useState<HlState | null>(null);
   const hover = useRef<HoverState | null>(null);
-  const reqRef = useRef<AbortController | null>(null);
+  // Lookups are hover-INDEPENDENT once the dwell completes. Moving the mouse
+  // (even onto another word) must never cancel an in-flight definition: the
+  // answer belongs to the Terminology pane, not to wherever the pointer is.
+  // The old abort-on-next-hover killed most lookups ('Request cancelled' ran
+  // through the whole tape) and left the pane looking dead.
+  const inflightRef = useRef(new Map<string, AbortController>());
+  useEffect(
+    () => () => {
+      for (const c of inflightRef.current.values()) c.abort("layer-unmount");
+      inflightRef.current.clear();
+    },
+    []
+  );
   // Callbacks change every render; route through a ref so listeners mount once.
   const cbs = useRef({ getCtx, onLookup, onProgress, onDefined });
   cbs.current = { getCtx, onLookup, onProgress, onDefined };
+  const sidRef = useRef(sid);
+  sidRef.current = sid;
 
   // Shared machine for BOTH paths (chat pointermove and the widget bridge):
   // park on a word -> highlight THE WORD at 200 ms with a fill sweeping
@@ -240,33 +256,36 @@ export function GlossLayer({
       window.clearTimeout(cur.dwellTimer);
       hover.current = null;
     }
-    reqRef.current?.abort();
-    reqRef.current = null;
     setHl(null);
   };
 
   const lookup = (word: string, sentence: string, src: GlossSource) => {
     const key = word.toLowerCase() + "|" + sentence.slice(0, 80);
+    const sid = sidRef.current;
     const cached = cache.get(key);
     if (cached) {
-      cbs.current.onLookup({ word, sentence, src });
-      cbs.current.onDefined({ word, def: cached, sentence, src });
+      cbs.current.onLookup({ word, sentence, src, sid });
+      cbs.current.onDefined({ word, def: cached, sentence, src, sid });
       return;
     }
-    cbs.current.onLookup({ word, sentence, src });
+    cbs.current.onLookup({ word, sentence, src, sid });
+    if (inflightRef.current.has(key)) return; // its card is already pending in the pane
     const ctrl = new AbortController();
-    reqRef.current = ctrl;
+    inflightRef.current.set(key, ctrl);
+    const done = () => inflightRef.current.delete(key);
     defineWord(word, cbs.current.getCtx(sentence), ctrl.signal, (partial) => {
-      cbs.current.onProgress({ word, sentence, src, partial });
+      cbs.current.onProgress({ word, sentence, src, sid, partial });
     })
       .then((def) => {
-        if (ctrl.signal.aborted || !def) return;
+        done();
+        if (!def) return;
         cachePut(key, def);
-        cbs.current.onDefined({ word, def, sentence, src });
+        cbs.current.onDefined({ word, def, sentence, src, sid });
       })
       .catch(() => {
-        // the pending card gives up its spinner on its own timer; the word
-        // simply never "completes" — better than an error string in the pane
+        // aborted (session teardown) or dead model: the card gives up
+        // honestly on App's 120 s timer rather than spin forever
+        done();
       });
   };
 
@@ -282,6 +301,7 @@ export function GlossLayer({
   const hlRef = useRef<HTMLDivElement | null>(null);
   const triesRef = useRef(0);
   const lastKeyRef = useRef(0);
+  const waitRef = useRef(0);
   useEffect(() => {
     if (!hl) return;
     if (lastKeyRef.current !== hl.key) {
@@ -291,14 +311,21 @@ export function GlossLayer({
     const el = hlRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
+    if (r.width <= 0) {
+      // rect not laid out yet — retry a few times until the first real
+      // measurement; never treat "no rect" as "correct position"
+      if (triesRef.current++ < 6) waitRef.current = window.setTimeout(() => setHl((h) => h && { ...h }), 50);
+      return;
+    }
     const dx = hl.target.x - r.left;
     const dy = hl.target.y - r.top;
-    if ((Math.abs(dx) <= 1 && Math.abs(dy) <= 1) || r.width <= 0) return;
+    if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) return;
     const S = r.width / hl.w;
-    if (triesRef.current++ >= 4 || S <= 0) return; // give up rather than loop
+    if (triesRef.current++ >= 8 || S <= 0) return; // give up rather than loop
     setHl((h) =>
       h && { ...h, x: h.x + dx / S, y: h.y + dy / S, w: Math.max(4, h.target.w / S), h: Math.max(4, h.target.h / S) }
     );
+    return () => window.clearTimeout(waitRef.current);
   }, [hl]);
 
   // Widget hover bridge: coordinates are already screen px (WidgetFrame

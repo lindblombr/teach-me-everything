@@ -262,6 +262,7 @@ export default function App() {
   // appears immediately ("looking it up…"), streams partials, settles on the
   // final definition. No tooltip anywhere.
   const onTermLookup = useCallback((d: GlossLookup) => {
+    if (!d.sid || d.sid !== sessionRef.current?.id) return; // session switched mid-dwell
     const idx = upsertTerm(d, "", true, false);
     if (idx != null && idx < 0) {
       setTermFlash(true);
@@ -276,10 +277,12 @@ export default function App() {
     }, 120_000);
   }, []);
   const onTermProgress = useCallback((d: GlossLookup & { partial: string }) => {
+    if (!d.sid || d.sid !== sessionRef.current?.id) return;
     upsertTerm(d, d.partial, true, false); // streaming partial; persisted only at completion
   }, []);
   const addTerm = useCallback((d: GlossDefined) => {
     if (!d.def) return;
+    if (!d.sid || d.sid !== sessionRef.current?.id) return;
     upsertTerm(d, d.def, false, true);
   }, []);
   const activeTermIdx = terms.findIndex((t) => termKey(t.word, t.sentence) === activeTerm);
@@ -482,6 +485,7 @@ export default function App() {
         />
 
         <GlossLayer
+          sid={session?.id ?? ""}
           containerRef={scrollRef}
           getCtx={(sentence) => ({
             learnerHint: curricula.map((c) => c.learner).filter(Boolean).join("; "),
