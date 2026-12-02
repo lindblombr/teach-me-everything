@@ -23,6 +23,27 @@ const PAINT_STOP = new Set([
 /** Plain word in the learner's own vocabulary hint, e.g. a curriculum learner line. */
 export type GlossCtx = { learnerHint: string; recentContext: string };
 
+/** A word hover reported from INSIDE a sandboxed widget iframe (see the
+ *  glossBridge script in WidgetFrame.wrap): the child extracted the word and
+ *  its sentence with its own caret API; WidgetFrame maps the rect from child
+ *  px to screen px through the iframe's rendered box. */
+export type GlossWordHit = { word: string; sentence: string; x: number; y: number; w: number; h: number };
+
+/** Widget frames reach the GlossLayer through this window-registered API —
+ *  the sandbox's opaque origin makes parent-side caretRangeFromPoint blind
+ *  to iframe text, so hover detection runs child-side and the DWELL RULES
+ *  (3s hold, wander reset, same model, same cache, same tooltip) stay here. */
+export interface GlossHostApi {
+  hover(hit: GlossWordHit): void;
+  clear(): void;
+  leave(): void;
+}
+
+/** Same word rules the parent-side scan uses (length, digits, paint words). */
+export function isGlossable(word: string): boolean {
+  return word.length >= 3 && !/^\d+$/.test(word) && !PAINT_STOP.has(word.toLowerCase());
+}
+
 /** Word under a viewport point, skipping code/widgets/etc. Null when not on a plain word. */
 export function wordAtPoint(x: number, y: number): { word: string; sentence: string; rect: DOMRect } | null {
   const doc = document as Document & {
@@ -140,6 +161,43 @@ export function GlossLayer({
   const reqRef = useRef<AbortController | null>(null);
   const tipRef = useRef(tip);
   tipRef.current = tip;
+  const apiRef = useRef<{ hide: () => void; paint: (w: string, r: DOMRect, s: string) => void } | null>(null);
+
+  // Widget hover bridge: dwell rules identical to the chat path — 3 s hold,
+  // >8 px wander resets, word change resets; hide on leave. Coordinates are
+  // already screen px (WidgetFrame mapped them through the rendered iframe).
+  useEffect(() => {
+    const host: GlossHostApi = {
+      hover(hit) {
+        if (!isGlossable(hit.word)) { host.clear(); return; }
+        const cur = hover.current;
+        if (cur && cur.word === hit.word && Math.abs(hit.x - cur.x) <= 8 && Math.abs(hit.y - cur.y) <= 8) return; // parked
+        if (cur) window.clearTimeout(cur.timer);
+        reqRef.current?.abort();
+        reqRef.current = null;
+        if (tipRef.current) setTip(null);
+        const rect = { left: hit.x, top: hit.y, bottom: hit.y + hit.h, right: hit.x + hit.w, width: hit.w, height: hit.h } as DOMRect;
+        const timer = window.setTimeout(
+          () => apiRef.current?.paint(hit.word, rect, hit.sentence),
+          GLOSS_HOLD_MS
+        );
+        hover.current = { word: hit.word, x: hit.x, y: hit.y, timer };
+      },
+      clear() {
+        const cur = hover.current;
+        if (cur) { window.clearTimeout(cur.timer); hover.current = null; }
+        reqRef.current?.abort();
+        reqRef.current = null;
+        if (tipRef.current) setTip(null);
+      },
+      leave() { apiRef.current?.hide(); },
+    };
+    (window as unknown as { __tmeGlossHost?: GlossHostApi }).__tmeGlossHost = host;
+    return () => {
+      delete (window as unknown as { __tmeGlossHost?: GlossHostApi }).__tmeGlossHost;
+      host.clear();
+    };
+  }, []);
 
   useEffect(() => {
     const root = containerRef.current;
@@ -187,6 +245,7 @@ export function GlossLayer({
           if (tipRef.current?.word === word) setTip({ word, x, y, def: msg, loading: false });
         });
     };
+    apiRef.current = { hide, paint };
     const onMove = (e: PointerEvent) => {
       const cur = hover.current;
       if (cur && Math.abs(e.clientX - cur.x) <= 8 && Math.abs(e.clientY - cur.y) <= 8) return; // still parked

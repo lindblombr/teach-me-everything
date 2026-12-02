@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { Block } from "../core/blocks";
 import { evaluateSmoke, lintWidgetHtml, type SmokeReport } from "../core/widgets";
 import { traceUI } from "../core/trace";
+import type { GlossHostApi } from "./gloss";
 import { fixWidget } from "./doctor";
 import { isTauri, tauriWidgetPut } from "./tauri";
 
@@ -37,6 +38,17 @@ export function widgetDocId(s: string): string {
 
 const MAX_FIX_ROUNDS = 2;
 
+/** Fixed design viewport every widget is authored and measured against.
+ *  The card owns ALL geometry: the iframe's layout box is ALWAYS exactly
+ *  this wide, and the only thing the pane's width can do is visually SCALE
+ *  the whole visual (transform). The child never learns the pane width,
+ *  never reports a width, and cannot negotiate — width feedback loops are
+ *  structurally impossible now (they cost three rebuilds to kill ad hoc).
+ *  Height remains child-reported autofit (content height is the child's
+ *  business); at a constant viewport width it cannot reflow, so the height
+ *  locks never need invalidation. */
+export const WIDGET_DESIGN_W = 460;
+
 /**
  * Harness injected into every widget. Reports via postMessage to the parent
  * (opaque-origin sandbox still allows that). Counts only NON-watermark
@@ -48,12 +60,14 @@ const SMOKE_SCRIPT = `
   /* autofit: report natural content height so the embedder sizes the iframe to
      the widget instead of forcing inner scrolling (4px dead-band + child-side
      memory stops vh-layout resize oscillation) */
-  var lastH=-1,lastSW=-1;
+  var lastH=-1;
   function reportH(){try{
     var d=document.documentElement,b=document.body;
     var h=Math.max(d?d.scrollHeight:0,d?d.offsetHeight:0,b?b.scrollHeight:0,b?b.offsetHeight:0);
-    var sw=Math.max(d?d.scrollWidth:0,b?b.scrollWidth:0);
-    if(h>0&&(Math.abs(h-lastH)>=4||Math.abs(sw-lastSW)>=4)){lastH=h;lastSW=sw;parent.postMessage({__tmeHeight:h,__tmeScrollW:sw},"*");}
+    /* height ONLY: width is host-owned at WIDGET_DESIGN_W and never changes
+       under the child, so there is nothing to negotiate. (Width reports are
+       what bred the widen-chase snowball to 33.5Mpx.) */
+    if(h>0&&Math.abs(h-lastH)>=4){lastH=h;parent.postMessage({__tmeHeight:h},"*");}
   }catch(e){}}
   reportH();
   addEventListener("load",reportH);
@@ -159,6 +173,33 @@ export function wrap(html: string): string {
   // steals 15px of width and breeds a phantom H-scrollbar on top. Hide them in
   // the child (the parent's fit logic remains the real fix).
   const barless = `<style>::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}html{scrollbar-width:none!important}</style>`;
+  // HOST STYLESHEET — the "de-alienation" contract. Sizing rules are
+  // !important (the widget cannot override them: margins, padding, width
+  // games, horizontal phantom scroll are structurally gone). Typography
+  // mirrors the app's body rule (styles.css) WITHOUT !important so a widget
+  // may still style itself, but defaults read like the chat instead of an
+  // anonymous web page. Background stays transparent so the card's surface
+  // shows through — widgets never paint their own page background.
+  const hostCss = `<style id="tme-host">*,*::before,*::after{box-sizing:border-box}html,body{margin:0!important;padding:0!important;max-width:100%!important}html{font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#e6edf3;background:transparent;overflow-x:hidden}body{background:transparent!important}</style>`;
+  // Hover-to-define bridge: widgets live behind an opaque sandbox origin, so
+  // the app's pointer machinery can't see their text. The child extracts the
+  // word under the pointer itself (caret API, its own coords) and forwards
+  // {word, sentence, rect}; WidgetFrame maps child px → screen px and feeds
+  // the GlossLayer host API (same 3s dwell, same model, same tooltip).
+  const glossBridge = `<script>(function(){var SKIP='button,input,select,textarea,[role=button],code,pre,.katex,.katex-display,a';var last=0;
+addEventListener('mousemove',function(e){var t=Date.now();if(t-last<120)return;last=t;
+var r=document.caretRangeFromPoint?document.caretRangeFromPoint(e.clientX,e.clientY):null;var n=r&&r.startContainer;
+if(!n||n.nodeType!==3){parent.postMessage({__tmeGloss:null},'*');return;}
+var el=n.parentElement;if(!el||el.closest(SKIP)){parent.postMessage({__tmeGloss:null},'*');return;}
+var text=n.textContent||'';var i=Math.min(r.startOffset,text.length);var W=/[\\p{L}\\p{N}'\u2019-]/u;var a=i,b=i;
+while(a>0&&W.test(text[a-1]))a--;while(b<text.length&&W.test(text[b]))b++;
+var w=text.slice(a,b).replace(/^[ '\u2019-]+|[ '\u2019-]+$/g,'');
+if(w.length<3||/^[0-9.,_-]+$/.test(w)){parent.postMessage({__tmeGloss:null},'*');return;}
+var range=document.createRange();try{range.setStart(n,a);range.setEnd(n,b);}catch(x){return;}
+var rc=range.getBoundingClientRect();
+var ctxEl=el.closest('p,li,td,th,h1,h2,h3,blockquote')||el;
+parent.postMessage({__tmeGloss:{word:w,sentence:(ctxEl.innerText||'').slice(0,300),lx:rc.left,ly:rc.top,lw:rc.width,lh:rc.height}},'*');
+},true);})();</script>`;
   // smoke harness goes in <head> BEFORE any widget script, so its
   // window.onerror catches load-time errors too (fixture-proven).
   const smoke = `<script>${SMOKE_SCRIPT}</script>`;
@@ -171,11 +212,21 @@ export function wrap(html: string): string {
   // habit (older prompts mentioned the stamp).
   const guard = `<script>(function(){function scrub(){["tme-wm","tme-wm-badge","tme-wm-style"].forEach(function(i){var e=document.getElementById(i);if(e&&e.parentNode)e.parentNode.removeChild(e);});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',scrub);else scrub();})();</script>`;
   if (isDoc) {
-    return html
-      .replace(/<head([^>]*)>/i, `<head$1>${csp}${barless}${smoke}`)
-      .replace(/<\/body>/i, `${guard}</body>`);
+    let out = html;
+    if (/<head[^>]*>/i.test(out)) {
+      out = out
+        .replace(/<head([^>]*)>/i, `<head$1>${csp}${barless}${smoke}`)
+        .replace(/<\/head>/i, `${hostCss}</head>`); // AFTER the widget's own styles
+    } else {
+      // <html> with no <head>: synthesize one — CSP, harness and host CSS all
+      // require it (a silent miss here was a real security/harness hole).
+      out = out.replace(/<html([^>]*)>/i, `<html$1><head>${csp}${barless}${smoke}${hostCss}</head>`);
+    }
+    if (/<\/body>/i.test(out)) out = out.replace(/<\/body>/i, `${guard}${glossBridge}</body>`);
+    else out += `${hostCss}${guard}${glossBridge}`; // no </body>: parser relocates this into it
+    return out;
   }
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${csp}${barless}${smoke}</head><body style="margin:0;font-family:system-ui,sans-serif;color:#e6e9f0;background:#10131a">${html}${guard}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${csp}${barless}${smoke}${hostCss}</head><body>${html}${guard}${glossBridge}</body></html>`;
 }
 
 type Status =
@@ -233,35 +284,18 @@ export const WidgetFrame = memo(function WidgetFrame({
   const lastFrameAtRep = useRef(0); // frame height the child saw when it made it
   const slopeRun = useRef(0); // consecutive slope-1 (viewport-tracking) pairs
   const autofitTraced = useRef(false);
-  const wideSeenRef = useRef(false); // any parent-side wide observation this document
-  const [wideNow, setWideNow] = useState(0); // px content wants, right now (0 = fits)
-  const swRepRef = useRef(0); // latest child-reported content width
   const [childSrc, setChildSrc] = useState<{ key: string; url?: string; doc?: string } | null>(null);
-  // Scale-to-fit (width): some widgets declare a fixed natural width (tables,
-  // svgs) wider than the pane. Clipping them or looping the doctor on "not
-  // fluid" both failed users — so the embedder gives the iframe its REPORTED
-  // natural width and CSS-scales the box down to the pane. Nothing scrolls
-  // horizontally, everything stays visible, pointer events map through the
-  // transform for free. Fluid widgets (sw ≤ pane) never see a scale.
+  // Host-owned width (WIDGET_DESIGN_W): the card's width picks only the SCALE
+  // factor. The iframe layout box NEVER changes, the child never reports a
+  // width — width negotiation is structurally impossible. (The deleted
+  // swNat/wGen/wideNow apparatus: freeze-only → slope-guard → 33.5Mpx
+  // snowball → geometry-scoped locks. Three rebuilds to learn this.)
   const wrapRef = useRef<HTMLDivElement>(null);
-  const [wrapW, setWrapW] = useState(0); // live pane content width (RO-driven)
-  const [swNat, setSwNat] = useState(0); // frozen natural content width (see lock below)
-  const swNatRef = useRef(0);
-  const wGen = useRef(0); // increments whenever the iframe's APPLIED width changes
-  const lastAppliedW = useRef("");
-  const wGenAtLock = useRef(0);
-  // The child only speaks when ITS numbers change — a fixed-width box inside a
-  // fluid iframe says nothing when the pane shrinks around it. So the parent
-  // watches the CONTAINER (the iframe box may be scaled past it) and re-judges
-  // width against the last report.
+  const [wrapW, setWrapW] = useState(0); // live card content width (RO-driven)
   useEffect(() => {
     const w = wrapRef.current;
     if (!w || !window.ResizeObserver) return;
-    const ro = new ResizeObserver(() => {
-      const cw = w.clientWidth;
-      setWrapW(cw);
-      if (swRepRef.current > 0 && cw > 0) setWideNow(swRepRef.current > cw + 2 ? swRepRef.current : 0);
-    });
+    const ro = new ResizeObserver(() => setWrapW(w.clientWidth));
     ro.observe(w);
     setWrapW(w.clientWidth);
     return () => ro.disconnect();
@@ -276,13 +310,6 @@ export const WidgetFrame = memo(function WidgetFrame({
     lastFrameAtRep.current = 0;
     slopeRun.current = 0;
     autofitTraced.current = false;
-    wideSeenRef.current = false;
-    setWideNow(0);
-    swRepRef.current = 0;
-    swNatRef.current = 0;
-    wGen.current = 0;
-    wGenAtLock.current = -1;
-    setSwNat(0);
     if (!isTauri) {
       setChildSrc({ key: srcDoc, doc: srcDoc });
       return;
@@ -385,42 +412,8 @@ export const WidgetFrame = memo(function WidgetFrame({
       if (e.data && typeof (e.data as { __tmeHeight?: unknown }).__tmeHeight === "number") {
         const frame = iframeRef.current;
         const h = (e.data as { __tmeHeight: number }).__tmeHeight;
-        const sw = (e.data as { __tmeScrollW?: unknown }).__tmeScrollW;
         if (!frame || e.source !== frame.contentWindow) return;
-        const cw = frame.clientWidth;
-        const isWide = typeof sw === "number" && cw > 0 && sw > cw + 2;
-        if (typeof sw === "number" && sw > 0) {
-          swRepRef.current = sw;
-          // FREEZE the first sane natural width. Re-widening the iframe on every
-          // report is the width axis of the same feedback trap: widgets whose
-          // layout grows with their viewport (tables especially) re-report a
-          // bigger sw, we widen, they grow again — snowballed to WebKit's
-          // 33,554,425px clamp (2^25) with '✓ self-tested' on the tape because
-          // every measurement is internally consistent until the box breaks
-          // physics. The first claim, made in a neutral box, is the widget's
-          // honest ask; later claims are conditioned on our own widening.
-          if (swNatRef.current === 0 && sw <= 4000) {
-            swNatRef.current = Math.round(sw);
-            setSwNat(swNatRef.current); // the effect below notices the applied
-                                        // width changing and bumps the gen
-          }
-        }
-        setWideNow(isWide ? Math.round(sw as number) : 0); // honesty note tracks width even after locks
-        // Width changed under the lock: the ONE legitimate reason for a
-        // locked widget to re-report — its layout reflowed at natural width
-        // (e.g. tall-when-narrow → shorter-when-wide). Release the lock once
-        // per width generation and let it settle fresh at the new width.
-        if (hLock.current && wGen.current !== wGenAtLock.current) {
-          hLock.current = false;
-          hClimb.current = 0;
-          slopeRun.current = 0;
-          hFirst.current = -1; // settle from post-reflow reports only
-          lastRep.current = 0;
-          lastFrameAtRep.current = 0;
-          traceUI({ ev: "widget", stage: "height_unlock", traceId, gen: wGen.current, fit });
-        }
         if (h < 80 || h > 4000 || hLock.current) return;
-        if (isWide) wideSeenRef.current = true;
         const F = frame.clientHeight;
         const dF = F - lastFrameAtRep.current;
         const dR = h - lastRep.current;
@@ -435,7 +428,6 @@ export const WidgetFrame = memo(function WidgetFrame({
         slopeRun.current = slopeLikely ? slopeRun.current + 1 : 0;
         if (slopeRun.current >= 2) {
           hLock.current = true; // height tracks the viewport, not the content
-          wGenAtLock.current = wGen.current;
           // Settle at the FIRST COMPACT report — the height the widget asked
           // for before any chase. (Settling to pane visible height looked
           // "flush" but over-sized vh-tailed widgets to 890+px; user: too tall.)
@@ -455,7 +447,6 @@ export const WidgetFrame = memo(function WidgetFrame({
         hClimb.current = refit ? hClimb.current + 1 : 0;
         if (hClimb.current >= 6) {
           hLock.current = true; // viewport-following content: stop chasing it
-          wGenAtLock.current = wGen.current;
           const settle = Math.max(80, hFirst.current > 0 ? hFirst.current : h);
           hApplied.current = settle;
           setFrameH(settle + 2);
@@ -469,12 +460,25 @@ export const WidgetFrame = memo(function WidgetFrame({
         setFrameH(h + 2);
         if (!autofitTraced.current) {
           autofitTraced.current = true;
-          traceUI({
-            ev: "widget", stage: "autofit", traceId, h,
-            sw: typeof sw === "number" ? sw : undefined,
-            wide: isWide,
-          });
+          traceUI({ ev: "widget", stage: "autofit", traceId, h });
         }
+        return;
+      }
+      // Hover-to-define bridge from the child (see glossBridge in wrap()).
+      if (e.data && "__tmeGloss" in (e.data as object)) {
+        const frame = iframeRef.current;
+        if (!frame || e.source !== frame.contentWindow) return;
+        const host = (window as unknown as { __tmeGlossHost?: GlossHostApi }).__tmeGlossHost;
+        if (!host) return;
+        const g = (e.data as { __tmeGloss: { word: string; sentence: string; lx: number; ly: number; lw: number; lh: number } | null }).__tmeGloss;
+        if (!g) { host.clear(); return; }
+        // child px → screen px through the iframe's actual rendered box
+        const r = frame.getBoundingClientRect();
+        const sc = r.width > 0 ? r.width / WIDGET_DESIGN_W : 1;
+        host.hover({
+          word: g.word, sentence: g.sentence,
+          x: r.left + g.lx * sc, y: r.top + g.ly * sc, w: g.lw * sc, h: g.lh * sc,
+        });
         return;
       }
       if (!e.data || (e.data as { __tmeSmoke?: unknown }).__tmeSmoke === undefined) return;
@@ -490,12 +494,8 @@ export const WidgetFrame = memo(function WidgetFrame({
       }
       if (status.s !== "checking") return;
       const report = e.data as { __tmeSmoke: SmokeReport };
-      // A parent-side wide observation (autofit report) is evidence too: the
-      // child may measure itself "fitting" while the frame it grew inside has
-      // a vertical scrollbar eating width — the overflow is real regardless.
-      // wideSeenRef intentionally NOT part of the verdict: a narrow pane is no
-      // longer a failure — we scale wide widgets to fit. Only the child's own
-      // horizontal overflow measured at its natural width still counts.
+      // R.wide is meaningful again: the child's viewport is the exact design
+      // width, so horizontal overflow is a real content defect — doctor food.
       const why = evaluateSmoke({ ...report.__tmeSmoke });
       traceUI({ ev: "widget", stage: "smoke", traceId, why, report: report.__tmeSmoke });
       if (why.length === 0) {
@@ -554,17 +554,12 @@ export const WidgetFrame = memo(function WidgetFrame({
           also just explain this one with words; ask away.
         </div>
       )}
-      {status.s === "pass" && wideNow > 0 && (
-        <div className="widget-wide-note">
-          This visual is built ~{wideNow}px wide, so it’s shown scaled to fit — everything works,
-          it’s just smaller. Drag the divider wider for crisper text, or ask the tutor for a
-          slimmer version.
-        </div>
-      )}
       {childSrc &&
         (() => {
-          // scale-to-fit: give the iframe its natural width, shrink the box
-          const s = wrapW > 0 && swNat > wrapW + 2 ? Math.min(1, wrapW / swNat) : 1;
+          // The card owns ALL width: the iframe is always the design viewport,
+          // the pane width only decides how it's visually SCALED (pointer
+          // events and the gloss bridge map through the transform for free).
+          const s = wrapW > 0 ? wrapW / WIDGET_DESIGN_W : 1;
           const hCss = frameH ?? 440;
           return (
             <div ref={wrapRef} className="widget-scaler" style={{ height: Math.round(hCss * s) + "px" }}>
@@ -578,10 +573,11 @@ export const WidgetFrame = memo(function WidgetFrame({
                 className="widget-iframe"
                 style={{
                   height: hCss + "px",
-                  width: s < 1 ? swNat + "px" : "100%",
-                  transform: s < 1 ? `scale(${s})` : undefined,
+                  width: WIDGET_DESIGN_W + "px",
+                  transform: s !== 1 ? `scale(${s})` : undefined,
                   transformOrigin: "0 0",
                 }}
+                onPointerLeave={() => (window as unknown as { __tmeGlossHost?: GlossHostApi }).__tmeGlossHost?.leave()}
                 onLoad={() => {
                   loadN.current += 1;
                   if (status.s === "checking")

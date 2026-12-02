@@ -91,7 +91,7 @@ Hard requirements the next version must satisfy:
 4. One short visible instruction line telling the learner exactly what to do, starting with an imperative verb: "Try:", "Drag:", "Click:" …
 5. Self-contained: inline CSS/JS only, no external URLs, no fetch, no storage, no alert(), never touches window.top/parent.
 6. Keep it teaching the same concept; do not embed answers to questions the tutor may ask.
-7. Fits the frame with NO scrollbars: fluid layout, nothing wider than ~540px (canvas/svg/img: style="max-width:100%"), and no 100vh/height:100% anywhere — the frame sizes to the content's natural height.
+7. Your viewport is EXACTLY 460px wide (fixed by the host): fluid layout that fits it with zero horizontal overflow (canvas/svg/img: style="max-width:100%"), no 100vh/height:100% anywhere, natural content height. The host owns html/body (font, color, margins, background) — don't style or reset them.
 
 Reply with the complete fixed document fenced exactly as:
 \`\`\`widget
