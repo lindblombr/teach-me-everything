@@ -58,6 +58,17 @@ export type Session = {
   curricula: Record<string, Curriculum>;
   /** last-used model settings for this session */
   model?: { kind: ProviderKind; model: string; baseUrl?: string };
+  /** hover-to-define lookups made during this session, in first-lookup order */
+  terms?: TermEntry[];
+};
+
+/** One saved vocabulary lookup — what the Terminology pane cycles through. */
+export type TermEntry = {
+  word: string;
+  def: string;
+  sentence: string;
+  ts: number;
+  src: "chat" | "widget";
 };
 
 // ─── Model config ──────────────────────────────────────────────────────────

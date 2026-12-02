@@ -237,8 +237,17 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .visuals-head { margin-bottom: 12px; padding: 4px; margin: -4px; border-radius: 10px; }
 .visuals-head.flash { animation: visuals-flash 1.8s ease; }
 @keyframes visuals-flash {
-  0%, 55% { background: rgba(89, 208, 200, .16); box-shadow: 0 0 0 1px rgba(89, 208, 200, .45); }
+  0% { background: rgba(89, 208, 200, .0); box-shadow: 0 0 0 0 rgba(89, 208, 200, 0); }
+  12%, 45% { background: rgba(89, 208, 200, .30); box-shadow: 0 0 24px 2px rgba(89, 208, 200, .35), 0 0 0 2px rgba(89, 208, 200, .8); }
+  60% { background: rgba(89, 208, 200, .12); box-shadow: 0 0 8px 0 rgba(89, 208, 200, .2); }
   100% { background: transparent; box-shadow: none; }
+}
+/* the whole right edge announces an arrival once, like a window blinking */
+.right-pane.arrive { animation: pane-arrive 1.8s ease; }
+@keyframes pane-arrive {
+  0%, 8% { outline: 2px solid rgba(89, 208, 200, .0); outline-offset: -2px; }
+  16%, 48% { outline: 2px solid rgba(89, 208, 200, .75); outline-offset: -2px; }
+  100% { outline: 2px solid rgba(89, 208, 200, 0); outline-offset: -2px; }
 }
 .visuals-nav { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; min-width: 0; }
 .visuals-nav select { min-width: 0; flex: 1 1 auto; }
@@ -257,6 +266,37 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .visuals-count { font-size: 11.5px; color: var(--fg-dim); flex: none; }
 .pane-h2-late { margin-top: 22px !important; padding-top: 14px; border-top: 1px solid var(--border); }
 .right-pane .widget-frame { margin: 0 0 8px; }
+.right-pane { display: flex; flex-direction: column; }
+.visuals-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+/* ── Terminology pane (docked under the visuals, session memory) ─────── */
+.term-pane {
+  flex: 0 1 auto; min-height: 0; max-height: 42%; display: flex; flex-direction: column;
+  border-top: 1px solid var(--border); margin-top: 12px; padding-top: 10px;
+}
+.term-pane.flash { animation: term-pane-glow 1.8s ease; }
+@keyframes term-pane-glow {
+  0% { box-shadow: inset 0 0 0 0 rgba(89, 208, 200, 0); }
+  15%, 50% { box-shadow: inset 0 26px 34px -24px rgba(89, 208, 200, .55); }
+  100% { box-shadow: inset 0 0 0 0 rgba(89, 208, 200, 0); }
+}
+.term-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border-radius: 8px; padding: 2px 4px; }
+.term-head h2 { margin: 0; font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--fg-dim); }
+.term-head.flash h2 { color: var(--accent-2, #59d0c8); }
+.term-card {
+  overflow-y: auto; background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 12px 14px; margin-top: 8px;
+  display: flex; flex-direction: column; gap: 7px; animation: term-arrive .9s ease;
+}
+@keyframes term-arrive {
+  0% { opacity: 0; transform: translateY(8px); box-shadow: 0 0 0 0 rgba(89, 208, 200, .0); }
+  35% { opacity: 1; transform: none; box-shadow: 0 0 26px 3px rgba(89, 208, 200, .35); }
+  100% { box-shadow: 0 0 0 0 rgba(89, 208, 200, 0); }
+}
+.term-word { font-weight: 700; font-size: 16px; color: var(--accent-2, #59d0c8); }
+.term-def { color: var(--fg); line-height: 1.5; }
+.term-sent { color: var(--fg-dim); font-style: italic; font-size: 12.5px; line-height: 1.45; }
+.term-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 2px; }
+.term-meta { font-size: 11px; color: var(--fg-dim); }
 
 .visual-card {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; width: 100%; text-align: left;
@@ -275,6 +315,20 @@ button { font: inherit; color: inherit; cursor: pointer; }
   box-shadow: 0 8px 28px rgba(0, 0, 0, .5); padding: 9px 12px; font-size: 13px; line-height: 1.45;
   pointer-events: none; animation: gloss-in .12s ease-out;
 }
+/* Dwell highlight: appears 200 ms after the pointer parks; the fill sweeps
+   left→right over the remaining dwell so the learner SEES the lookup arm. */
+.gloss-hl {
+  position: fixed; z-index: 88; pointer-events: none; border-radius: 4px;
+  background: rgba(124, 140, 255, .22); box-shadow: 0 0 0 1px rgba(124, 140, 255, .55);
+  animation: gloss-in .14s ease-out;
+}
+.gloss-hl-fill {
+  position: absolute; inset: 0; border-radius: 4px; display: block;
+  background: rgba(89, 208, 200, .38);
+  transform-origin: left center; transform: scaleX(0);
+  animation: gloss-fill var(--gloss-fill, 2800ms) linear forwards;
+}
+@keyframes gloss-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 @keyframes gloss-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 .gloss-word { font-weight: 700; color: var(--accent-2); margin-right: 7px; }
 .gloss-def { color: var(--fg); }

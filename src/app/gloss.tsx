@@ -1,7 +1,9 @@
-// Hover-to-define: hold the pointer on any chat word ≥3 s → tooltip with a
-// definition scoped to THIS context and written at THIS learner's level.
-// The definition comes from the session's own model (it is the only thing
-// that knows both the conversation and the calibration), one-shot, cached.
+// Hover-to-define: park the pointer on any word → it highlights fast
+// (GLOSS_HIGHLIGHT_MS) with a left→right fill showing how much dwell is left
+// (GLOSS_HOLD_MS total), then the lookup runs and the definition lands in the
+// Terminology pane (and a quick tooltip in place). The definition comes from
+// the session's own model (it is the only thing that knows both the
+// conversation and the calibration), one-shot, cached.
 
 import { useEffect, useRef, useState } from "react";
 import { streamChat } from "../core/providers";
@@ -9,6 +11,8 @@ import { setTraceCtx } from "../core/trace";
 import { loadSettings, modelConfig } from "./settings";
 
 export const GLOSS_HOLD_MS = 3000;
+/** How fast the word gets highlighted after the pointer parks on it. */
+export const GLOSS_HIGHLIGHT_MS = 200;
 const WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'’-]{1,}/gu;
 const SKIP_SELECTOR = "code, pre, .katex, .katex-display, button, input, select, textarea, .visual-card, .tool-chip, .widget-frame, .confused-pill";
 
@@ -29,10 +33,17 @@ export type GlossCtx = { learnerHint: string; recentContext: string };
  *  px to screen px through the iframe's rendered box. */
 export type GlossWordHit = { word: string; sentence: string; x: number; y: number; w: number; h: number };
 
+/** Where a looked-up word came from, so the Terminology pane can say so. */
+export type GlossSource = "chat" | "widget";
+
+/** A completed lookup — the Terminology pane's unit of memory. */
+export type GlossDefined = { word: string; def: string; sentence: string; src: GlossSource };
+
 /** Widget frames reach the GlossLayer through this window-registered API —
  *  the sandbox's opaque origin makes parent-side caretRangeFromPoint blind
  *  to iframe text, so hover detection runs child-side and the DWELL RULES
- *  (3s hold, wander reset, same model, same cache, same tooltip) stay here. */
+ *  (highlight fast, define on dwell, wander reset, one model, one cache)
+ *  stay here. */
 export interface GlossHostApi {
   hover(hit: GlossWordHit): void;
   clear(): void;
@@ -147,153 +158,197 @@ function cachePut(k: string, v: string) {
   if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
 }
 
+type HoverState = {
+  word: string;
+  x: number;
+  y: number;
+  sentence: string;
+  src: GlossSource;
+  hlTimer: number; // -> highlight appears
+  dwellTimer: number; // -> lookup runs
+};
+
 export function GlossLayer({
   containerRef,
   getCtx,
   onTeach,
+  onDefined,
 }: {
   containerRef: React.RefObject<HTMLDivElement | null>;
   getCtx: (sentence: string) => GlossCtx;
   onTeach: (word: string) => void;
+  /** Fires for every COMPLETED definition (fresh or cached), so the session
+   *  can keep a durable Terminology record; the parent dedupes. */
+  onDefined: (d: GlossDefined) => void;
 }) {
   const [tip, setTip] = useState<{ word: string; x: number; y: number; def: string; loading: boolean } | null>(null);
-  const hover = useRef<{ word: string; x: number; y: number; timer: number } | null>(null);
+  // The highlight overlay: viewport-px box around the word being dwelt on.
+  // `key` restarts the CSS fill animation for each fresh hover.
+  const [hl, setHl] = useState<{ word: string; x: number; y: number; w: number; h: number; key: number } | null>(null);
+  const hover = useRef<HoverState | null>(null);
   const reqRef = useRef<AbortController | null>(null);
   const tipRef = useRef(tip);
   tipRef.current = tip;
-  const apiRef = useRef<{ hide: () => void; paint: (w: string, r: DOMRect, s: string) => void } | null>(null);
+  const onDefinedRef = useRef(onDefined);
+  onDefinedRef.current = onDefined;
 
-  // Widget hover bridge: dwell rules identical to the chat path — 3 s hold,
-  // >8 px wander resets, word change resets; hide on leave. Coordinates are
-  // already screen px (WidgetFrame mapped them through the rendered iframe).
+  // Shared machine for BOTH paths (chat pointermove and the widget bridge):
+  // park on a word -> highlight at 200 ms with a fill that sweeps left→right
+  // over the remaining dwell -> at 3 s the lookup paints. Any wander, word
+  // change, leave, click or scroll disarms both timers.
+  const beginHover = (word: string, x: number, y: number, w: number, h: number, sentence: string, src: GlossSource) => {
+    const cur = hover.current;
+    if (cur && cur.word === word && Math.abs(x - cur.x) <= 8 && Math.abs(y - cur.y) <= 8) return; // still parked
+    endHover();
+    const hlTimer = window.setTimeout(() => {
+      if (hover.current?.word === word) setHl({ word, x, y, w, h, key: Date.now() });
+    }, GLOSS_HIGHLIGHT_MS);
+    const dwellTimer = window.setTimeout(() => {
+      setHl(null); // the fill completed its job; the answer arrives next
+      paint(word, x, y, w, h, sentence, src);
+    }, GLOSS_HOLD_MS);
+    hover.current = { word, x, y, sentence, src, hlTimer, dwellTimer };
+  };
+  const endHover = () => {
+    const cur = hover.current;
+    if (cur) {
+      window.clearTimeout(cur.hlTimer);
+      window.clearTimeout(cur.dwellTimer);
+      hover.current = null;
+    }
+    reqRef.current?.abort();
+    reqRef.current = null;
+    setHl(null);
+    setTip(null);
+  };
+
+  const paint = (word: string, x0: number, y0: number, _w: number, h: number, sentence: string, src: GlossSource) => {
+    const rect = { left: x0, top: y0, bottom: y0 + h, right: x0 + _w, width: _w, height: h } as DOMRect;
+    const key = word.toLowerCase() + "|" + sentence.slice(0, 80);
+    const cached = cache.get(key);
+    const x = Math.max(10, Math.min(window.innerWidth - 290, rect.left));
+    const y = rect.top > 120 ? rect.top - 8 : rect.bottom + 44; // above the word (flipped below near top)
+    if (cached) {
+      setTip({ word, x, y, def: cached, loading: false });
+      onDefinedRef.current({ word, def: cached, sentence, src });
+      return;
+    }
+    setTip({ word, x, y, def: "", loading: true });
+    const ctrl = new AbortController();
+    reqRef.current = ctrl;
+    defineWord(
+      word,
+      getCtxRef.current(sentence),
+      ctrl.signal,
+      (partial) => {
+        if (tipRef.current?.word === word) setTip({ word, x, y, def: partial, loading: true });
+      }
+    )
+      .then((def) => {
+        if (ctrl.signal.aborted) return;
+        const text = def || "(no definition — check the model in Settings ⚙)";
+        if (def) {
+          cachePut(key, def);
+          onDefinedRef.current({ word, def, sentence, src });
+        }
+        if (tipRef.current?.word === word) setTip({ word, x, y, def: text, loading: false });
+      })
+      .catch((e) => {
+        if (ctrl.signal.aborted) return;
+        const msg = e instanceof Error && /401|Unauthorized/i.test(e.message)
+          ? "(model rejected the request — check the key in Settings ⚙)"
+          : "(no definition available right now)";
+        if (tipRef.current?.word === word) setTip({ word, x, y, def: msg, loading: false });
+      });
+  };
+
+  // getCtx/onTeach change on nearly every render; route through refs so the
+  // listener wiring below mounts once.
+  const getCtxRef = useRef(getCtx);
+  getCtxRef.current = getCtx;
+
+  // Widget hover bridge: coordinates are already screen px (WidgetFrame
+  // mapped them through the rendered iframe). dwell rules come from the
+  // shared machine above — identical to the chat path.
   useEffect(() => {
     const host: GlossHostApi = {
       hover(hit) {
-        if (!isGlossable(hit.word)) { host.clear(); return; }
-        const cur = hover.current;
-        if (cur && cur.word === hit.word && Math.abs(hit.x - cur.x) <= 8 && Math.abs(hit.y - cur.y) <= 8) return; // parked
-        if (cur) window.clearTimeout(cur.timer);
-        reqRef.current?.abort();
-        reqRef.current = null;
-        if (tipRef.current) setTip(null);
-        const rect = { left: hit.x, top: hit.y, bottom: hit.y + hit.h, right: hit.x + hit.w, width: hit.w, height: hit.h } as DOMRect;
-        const timer = window.setTimeout(
-          () => apiRef.current?.paint(hit.word, rect, hit.sentence),
-          GLOSS_HOLD_MS
-        );
-        hover.current = { word: hit.word, x: hit.x, y: hit.y, timer };
+        if (!isGlossable(hit.word)) { endHover(); return; }
+        beginHover(hit.word, hit.x, hit.y, hit.w, hit.h, hit.sentence, "widget");
       },
-      clear() {
-        const cur = hover.current;
-        if (cur) { window.clearTimeout(cur.timer); hover.current = null; }
-        reqRef.current?.abort();
-        reqRef.current = null;
-        if (tipRef.current) setTip(null);
-      },
-      leave() { apiRef.current?.hide(); },
+      clear() { endHover(); },
+      leave() { endHover(); },
     };
     (window as unknown as { __tmeGlossHost?: GlossHostApi }).__tmeGlossHost = host;
     return () => {
       delete (window as unknown as { __tmeGlossHost?: GlossHostApi }).__tmeGlossHost;
-      host.clear();
+      endHover();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     const root = containerRef.current;
     if (!root) return;
-    const hide = () => {
-      if (hover.current) {
-        window.clearTimeout(hover.current.timer);
-        hover.current = null;
-      }
-      reqRef.current?.abort();
-      reqRef.current = null;
-      setTip(null);
-    };
-    const paint = (word: string, rect: DOMRect, sentence: string) => {
-      const key = word.toLowerCase() + "|" + sentence.slice(0, 80);
-      const cached = cache.get(key);
-      const x = Math.max(10, Math.min(window.innerWidth - 290, rect.left));
-      const y = rect.top > 120 ? rect.top - 8 : rect.bottom + 44; // above the word (flipped below near top)
-      if (cached) {
-        setTip({ word, x, y, def: cached, loading: false });
-        return;
-      }
-      setTip({ word, x, y, def: "", loading: true });
-      const ctrl = new AbortController();
-      reqRef.current = ctrl;
-      defineWord(
-        word,
-        getCtx(sentence),
-        ctrl.signal,
-        (partial) => {
-          if (tipRef.current?.word === word) setTip({ word, x, y, def: partial, loading: true });
-        }
-      )
-        .then((def) => {
-          if (ctrl.signal.aborted) return;
-          const text = def || "(no definition — check the model in Settings ⚙)";
-          if (def) cachePut(key, def);
-          if (tipRef.current?.word === word) setTip({ word, x, y, def: text, loading: false });
-        })
-        .catch((e) => {
-          if (ctrl.signal.aborted) return;
-          const msg = e instanceof Error && /401|Unauthorized/i.test(e.message)
-            ? "(model rejected the request — check the key in Settings ⚙)"
-            : "(no definition available right now)";
-          if (tipRef.current?.word === word) setTip({ word, x, y, def: msg, loading: false });
-        });
-    };
-    apiRef.current = { hide, paint };
     const onMove = (e: PointerEvent) => {
-      const cur = hover.current;
-      if (cur && Math.abs(e.clientX - cur.x) <= 8 && Math.abs(e.clientY - cur.y) <= 8) return; // still parked
-      if (cur) {
-        window.clearTimeout(cur.timer);
-        if (tipRef.current) setTip(null);
-      }
-      reqRef.current?.abort();
-      reqRef.current = null;
       const hit = wordAtPoint(e.clientX, e.clientY);
       if (!hit) {
-        hover.current = null;
+        const cur = hover.current;
+        // ignore movement inside the currently highlighted word's own box
+        if (cur && cur.src === "chat" && Math.abs(e.clientX - cur.x) <= 8 && Math.abs(e.clientY - cur.y) <= 8) return;
+        endHover();
         return;
       }
-      const timer = window.setTimeout(() => paint(hit.word, hit.rect, hit.sentence), GLOSS_HOLD_MS);
-      hover.current = { word: hit.word, x: e.clientX, y: e.clientY, timer };
+      beginHover(hit.word, e.clientX, e.clientY, hit.rect.width, hit.rect.height, hit.sentence, "chat");
     };
     root.addEventListener("pointermove", onMove);
-    root.addEventListener("pointerleave", hide);
-    root.addEventListener("click", hide);
-    root.addEventListener("scroll", hide, { passive: true });
+    root.addEventListener("pointerleave", endHover);
+    root.addEventListener("click", endHover);
+    root.addEventListener("scroll", endHover, { passive: true });
     return () => {
       root.removeEventListener("pointermove", onMove);
-      root.removeEventListener("pointerleave", hide);
-      root.removeEventListener("click", hide);
-      root.removeEventListener("scroll", hide);
-      if (hover.current) window.clearTimeout(hover.current.timer);
-      reqRef.current?.abort();
+      root.removeEventListener("pointerleave", endHover);
+      root.removeEventListener("click", endHover);
+      root.removeEventListener("scroll", endHover);
+      endHover();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [containerRef]);
 
-  if (!tip) return null;
   return (
-    <div className="gloss-tip" style={{ left: tip.x, top: tip.y }}>
-      <span className="gloss-word">{tip.word}</span>
-      {tip.loading ? <span className="gloss-def loading">defining…</span> : <span className="gloss-def">{tip.def}</span>}
-      {!tip.loading && (
-        <button
-          className="gloss-teach"
-          onClick={(e) => {
-            e.stopPropagation();
-            onTeach(tip.word);
+    <>
+      {hl && (
+        <div
+          key={hl.key}
+          className="gloss-hl"
+          style={{
+            left: hl.x,
+            top: hl.y,
+            width: hl.w,
+            height: hl.h,
+            ["--gloss-fill" as string]: `${GLOSS_HOLD_MS - GLOSS_HIGHLIGHT_MS}ms`,
           }}
         >
-          🎓 teach me this word
-        </button>
+          <span className="gloss-hl-fill" />
+        </div>
       )}
-    </div>
+      {tip && (
+        <div className="gloss-tip" style={{ left: tip.x, top: tip.y }}>
+          <span className="gloss-word">{tip.word}</span>
+          {tip.loading ? <span className="gloss-def loading">defining…</span> : <span className="gloss-def">{tip.def}</span>}
+          {!tip.loading && (
+            <button
+              className="gloss-teach"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTeach(tip.word);
+              }}
+            >
+              🎓 teach me this word
+            </button>
+          )}
+        </div>
+      )}
+    </>
   );
 }

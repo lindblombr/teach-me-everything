@@ -20,10 +20,11 @@ import {
 } from "./settings";
 import { renderMarkdown } from "./markdown";
 import { WidgetFrame } from "./WidgetFrame";
-import { GlossLayer } from "./gloss";
+import { GlossLayer, type GlossDefined } from "./gloss";
 import appIcon from "./assets/appicon.png";
 
 type Streaming = { live: string; tool: string } | null;
+const EMPTY_TERMS: import("../core/types").TermEntry[] = [];
 
 export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
@@ -230,6 +231,62 @@ export default function App() {
     window.setTimeout(() => setVisualFlash(false), 900);
   }, []);
 
+  // ── Terminology: hover-lookups saved per session, cycled like visuals ──
+  const terms = session?.terms ?? EMPTY_TERMS;
+  const [activeTerm, setActiveTerm] = useState<string | null>(null); // word|sentence80 key
+  const [termFlash, setTermFlash] = useState(false);
+  const termKey = (w: string, sn: string) => w.toLowerCase() + "|" + sn.slice(0, 80);
+  const addTerm = useCallback((d: GlossDefined) => {
+    const s = sessionRef.current;
+    if (!s || !d.def) return;
+    const list = s.terms ?? [];
+    const k = termKey(d.word, d.sentence);
+    const idx = list.findIndex((e) => termKey(e.word, e.sentence) === k);
+    const entry = { word: d.word, def: d.def, sentence: d.sentence, ts: Date.now(), src: d.src };
+    // Same word+context re-looked-up refreshes its slot; new words append,
+    // which is what counts as an "arrival".
+    const next = idx >= 0 ? list.map((e, i) => (i === idx ? entry : e)) : [...list, entry];
+    s.terms = next;
+    s.updatedAt = Date.now();
+    void sessionStore.save(s);
+    setSession({ ...s });
+    setActiveTerm(k);
+    if (idx < 0) {
+      setTermFlash(true);
+      window.setTimeout(() => setTermFlash(false), 1800);
+    }
+  }, []);
+  const activeTermIdx = terms.findIndex((t) => termKey(t.word, t.sentence) === activeTerm);
+  const activeTermEntry = activeTermIdx >= 0 ? terms[activeTermIdx] : null;
+  // A fresh lookup should show itself, not hide behind the previous word.
+  useEffect(() => {
+    if (activeTermIdx < 0 && terms.length) setActiveTerm(termKey(terms[terms.length - 1].word, terms[terms.length - 1].sentence));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [terms.length]);
+  const stepTerm = (delta: number) => {
+    const n = terms.length;
+    if (!n) return;
+    const i = activeTermIdx < 0 ? n - 1 : (activeTermIdx + delta + n) % n;
+    setActiveTerm(termKey(terms[i].word, terms[i].sentence));
+  };
+  // Arrow keys cycle terms whenever the Terminology pane has content —
+  // guarded so typing and select widgets keep their arrows.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      const tag = t?.tagName ?? "";
+      if (t && (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t.isContentEditable)) return;
+      const s = sessionRef.current;
+      if (!s?.terms?.length) return;
+      e.preventDefault();
+      stepTerm(e.key === "ArrowLeft" ? -1 : 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   // ── resizable panes ──
   const [layout, setLayout] = useState(loadLayout);
   const layoutRef = useRef(layout);
@@ -415,6 +472,7 @@ export default function App() {
             if (streaming) return;
             send(`What does "${word}" mean? Teach me the word itself — not just a dictionary definition — the way it is being used here.`);
           }}
+          onDefined={addTerm}
         />
       </main>
 
@@ -424,7 +482,7 @@ export default function App() {
         title="Drag to resize the visuals pane"
       />
 
-      <aside className={`curriculum right-pane ${panelOpen ? "" : "closed"}`}>
+      <aside className={`curriculum right-pane ${panelOpen ? "" : "closed"}${visualFlash ? " arrive" : ""}`}>
         <div className={`visuals-head${visualFlash ? " flash" : ""}`}>
           <h2>Interactive Visuals</h2>
           {visuals.length > 0 && (
@@ -463,14 +521,71 @@ export default function App() {
             </div>
           )}
         </div>
-        {activeEntry ? (
-          <WidgetFrame key={activeEntry.key} block={activeEntry.block} traceId={`pane:${activeEntry.key}`} fit="pane" />
-        ) : (
-          <div className="empty-note">
-            Interactive visuals will appear here — simulations, sliders, diagrams you can poke — as
-            soon as a lesson gets visual.
+        <div className="visuals-body">
+          {activeEntry ? (
+            <WidgetFrame key={activeEntry.key} block={activeEntry.block} traceId={`pane:${activeEntry.key}`} fit="pane" />
+          ) : (
+            <div className="empty-note">
+              Interactive visuals will appear here — simulations, sliders, diagrams you can poke — as
+              soon as a lesson gets visual.
+            </div>
+          )}
+        </div>
+
+        <div className={`term-pane${termFlash ? " flash" : ""}`}>
+          <div className={`term-head${termFlash ? " flash" : ""}`}>
+            <h2>Terminology</h2>
+            {terms.length > 0 && (
+              <div className="visuals-nav">
+                <button className="visual-btn" onClick={() => stepTerm(-1)} disabled={terms.length < 2} title="Previous word (←)">
+                  ◀
+                </button>
+                <select
+                  className="visual-select"
+                  value={activeTerm ?? ""}
+                  onChange={(e) => setActiveTerm(e.target.value)}
+                  title="Jump to a saved word"
+                >
+                  {terms.map((t, n) => (
+                    <option key={termKey(t.word, t.sentence)} value={termKey(t.word, t.sentence)}>
+                      {n + 1}. {t.word}
+                    </option>
+                  ))}
+                </select>
+                <button className="visual-btn" onClick={() => stepTerm(1)} disabled={terms.length < 2} title="Next word (→)">
+                  ▶
+                </button>
+                <span className="visuals-count">
+                  {activeTermIdx + 1}/{terms.length}
+                </span>
+              </div>
+            )}
           </div>
-        )}
+          {activeTermEntry ? (
+            <div className="term-card" key={activeTerm}>
+              <div className="term-word">{activeTermEntry.word}</div>
+              <div className="term-def">{activeTermEntry.def}</div>
+              <div className="term-sent">“{activeTermEntry.sentence.trim().slice(0, 220)}”</div>
+              <div className="term-foot">
+                <span className="term-meta">
+                  {new Date(activeTermEntry.ts).toLocaleTimeString()} · from {activeTermEntry.src === "widget" ? "a visual" : "the lesson"}
+                </span>
+                <button
+                  className="gloss-teach"
+                  onClick={() =>
+                    send(`What does "${activeTermEntry.word}" mean? Teach me the word itself — not just a dictionary definition — the way it is being used here.`)
+                  }
+                >
+                  🎓 teach me this word
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="empty-note">
+              Hold the pointer on any word — chat or visual — and its definition lands here, saved for this lesson.
+            </div>
+          )}
+        </div>
       </aside>
 
       {allSessionsOpen && (
