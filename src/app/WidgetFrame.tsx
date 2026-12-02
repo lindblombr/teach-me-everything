@@ -207,9 +207,14 @@ while(a>0&&W.test(text[a-1]))a--;while(b<text.length&&W.test(text[b]))b++;
 var w=text.slice(a,b).replace(/^[ '\u2019-]+|[ '\u2019-]+$/g,'');
 if(w.length<3||/^[0-9.,_-]+$/.test(w)){parent.postMessage({__tmeGloss:null},'*');return;}
 var range=document.createRange();try{range.setStart(n,a);range.setEnd(n,b);}catch(x){return;}
-var rc=range.getBoundingClientRect();
+// geometric gate: the caret probe snaps to the nearest caret EVEN FROM BLANK
+// SPACE, so require the pointer to actually land on the word's own box
+var seg=null,rs=range.getClientRects();
+for(var q=0;q<rs.length;q++){var r2=rs[q];if(r2.width<=0||r2.height<=0)continue;
+if(e.clientX>=r2.left-4&&e.clientX<=r2.right+4&&e.clientY>=r2.top-5&&e.clientY<=r2.bottom+5){seg=r2;break;}}
+if(!seg){parent.postMessage({__tmeGloss:null},'*');return;}
 var ctxEl=el.closest('p,li,td,th,h1,h2,h3,blockquote')||el;
-parent.postMessage({__tmeGloss:{word:w,sentence:(ctxEl.innerText||'').slice(0,300),lx:rc.left,ly:rc.top,lw:rc.width,lh:rc.height}},'*');
+parent.postMessage({__tmeGloss:{word:w,sentence:(ctxEl.innerText||'').slice(0,300),lx:seg.left,ly:seg.top,lw:seg.width,lh:seg.height}},'*');
 },true);})();</script>`;
   // smoke harness goes in <head> BEFORE any widget script, so its
   // window.onerror catches load-time errors too (fixture-proven).

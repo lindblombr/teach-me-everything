@@ -59,6 +59,15 @@ export function isGlossable(word: string): boolean {
   return word.length >= 3 && !/^\d+$/.test(word) && !PAINT_STOP.has(word.toLowerCase());
 }
 
+// Geometric hover tolerance (viewport px). The caret probe answers EVEN
+// FROM BLANK SPACE — it snaps to the nearest caret, so a pointer sitting
+// in the margin beside a line happily 'hits' that line's first or last
+// word. A hit is only real if the pointer lands inside the word's own
+// glyph box; the pads are small enough that margins arm nothing, yet big
+// enough for word gaps, glyph ascender/descender slack and line leading.
+const HIT_PAD_X = 4;
+const HIT_PAD_Y = 5;
+
 /** Word under a viewport point, skipping code/widgets/etc. Null when not on a plain word. */
 export function wordAtPoint(x: number, y: number): { word: string; sentence: string; rect: DOMRect } | null {
   const doc = document as Document & {
@@ -100,7 +109,12 @@ export function wordAtPoint(x: number, y: number): { word: string; sentence: str
       return false;
     }) ?? text.slice(Math.max(0, a - 120), Math.min(text.length, b + 120));
   })();
-  // rect of JUST THE WORD — the highlight box (not the pointer point!)
+  // Gate on GEOMETRY, not on the caret's good offices: the pointer must
+  // actually land on one of the word's client rects (a wrapped word is
+  // checked per line-segment; that segment is then the highlight box).
+  // Whitespace hovers — left of a line, past a sentence's end, between
+  // paragraphs — find a caret but no word under the pointer, and arm
+  // nothing.
   const range = document.createRange();
   try {
     range.setStart(node, a);
@@ -108,7 +122,22 @@ export function wordAtPoint(x: number, y: number): { word: string; sentence: str
   } catch {
     return null;
   }
-  const rect = range.getBoundingClientRect();
+  const rects = range.getClientRects();
+  let rect: DOMRect | null = null;
+  for (let k = 0; k < rects.length; k++) {
+    const rc = rects[k];
+    if (rc.width <= 0 || rc.height <= 0) continue;
+    if (
+      x >= rc.left - HIT_PAD_X &&
+      x <= rc.right + HIT_PAD_X &&
+      y >= rc.top - HIT_PAD_Y &&
+      y <= rc.bottom + HIT_PAD_Y
+    ) {
+      rect = rc;
+      break;
+    }
+  }
+  if (!rect) return null;
   return { word, sentence, rect };
 }
 
