@@ -5,6 +5,7 @@ import { traceUI } from "../core/trace";
 import type { GlossHostApi } from "./gloss";
 import { fixWidget } from "./doctor";
 import { isTauri, tauriWidgetPut } from "./tauri";
+import { FONT_SCALE_EVENT, loadScale } from "./fontScale";
 
 /** Stable, collision-unlikely id for the stashed widget doc (FNV-1a 64-bit,
  *  over the wrapped source; inputs are a few KB so cost is negligible). */
@@ -62,11 +63,21 @@ const SMOKE_SCRIPT = `
      memory stops vh-layout resize oscillation) */
   var lastH=-1;
   function reportH(){try{
-    var d=document.documentElement,b=document.body;
-    var h=Math.max(d?d.scrollHeight:0,d?d.offsetHeight:0,b?b.scrollHeight:0,b?b.offsetHeight:0);
-    /* height ONLY: width is host-owned at WIDGET_DESIGN_W and never changes
-       under the child, so there is nothing to negotiate. (Width reports are
-       what bred the widen-chase snowball to 33.5Mpx.) */
+    /* TRUE content height — never max(scrollHeight, offsetHeight): those are
+       always >= the viewport, so an honest widget shorter than its frame
+       would report the FRAME height, pace it 1:1, and trip the slope lock as
+       a false viewport-chaser (settled at the stale default 440 with real
+       content scrolling underneath — the 'unnecessarily short' bug).
+       body.offsetHeight + margins is frame-independent by construction; the
+       children scan catches abs-positioned tails that overflow the body box.
+       Width is host-owned at the design viewport: nothing to report. */
+    var b=document.body;if(!b)return;
+    var cs=getComputedStyle(b);
+    var mg=(parseFloat(cs.marginTop)||0)+(parseFloat(cs.marginBottom)||0);
+    var m=0,kids=b.children;
+    for(var i=0;i<kids.length;i++){var k=kids[i];
+      var bot=k.offsetTop+k.offsetHeight;if(bot>m)m=bot;}
+    var h=Math.max(b.offsetHeight,m)+mg;
     if(h>0&&Math.abs(h-lastH)>=4){lastH=h;parent.postMessage({__tmeHeight:h},"*");}
   }catch(e){}}
   reportH();
@@ -292,6 +303,17 @@ export const WidgetFrame = memo(function WidgetFrame({
   // snowball → geometry-scoped locks. Three rebuilds to learn this.)
   const wrapRef = useRef<HTMLDivElement>(null);
   const [wrapW, setWrapW] = useState(0); // live card content width (RO-driven)
+  // App zoom (Cmd +/-). WKWebView renders iframe contents at effective zoom
+  // 1 — ancestor zoom simply doesn't reach in — so we CANCEL whatever zoom
+  // the engine does propagate (self zoom = 1/z) and RE-APPLY the factor
+  // through our own transform. One formula, deterministic in either engine:
+  // screen height of text = designPx x scale x z, exactly like chat text.
+  const [zoom, setZoom] = useState(loadScale);
+  useEffect(() => {
+    const h = (e: Event) => setZoom((e as CustomEvent<number>).detail);
+    window.addEventListener(FONT_SCALE_EVENT, h);
+    return () => window.removeEventListener(FONT_SCALE_EVENT, h);
+  }, []);
   useEffect(() => {
     const w = wrapRef.current;
     if (!w || !window.ResizeObserver) return;
@@ -556,12 +578,16 @@ export const WidgetFrame = memo(function WidgetFrame({
       )}
       {childSrc &&
         (() => {
-          // The card owns ALL width: the iframe is always the design viewport,
-          // the pane width only decides how it's visually SCALED (pointer
-          // events and the gloss bridge map through the transform for free).
+          // The card owns ALL width: the iframe is always the design viewport;
+          // pane width and app zoom only decide the SCALE (k = fit x zoom).
+          // Self-zoom 1/z first cancels any ancestor-zoom propagation, so k
+          // is the whole visual story in every engine.
           const s = wrapW > 0 ? wrapW / WIDGET_DESIGN_W : 1;
+          const k = s * zoom;
           const hCss = frameH ?? 440;
           return (
+            // wrapper reserves 460k/z × hCss·k/z css px (the island's visual
+            // box divided by its net zoom) — algebraically just hCss*s.
             <div ref={wrapRef} className="widget-scaler" style={{ height: Math.round(hCss * s) + "px" }}>
               <iframe
                 ref={iframeRef}
@@ -574,7 +600,8 @@ export const WidgetFrame = memo(function WidgetFrame({
                 style={{
                   height: hCss + "px",
                   width: WIDGET_DESIGN_W + "px",
-                  transform: s !== 1 ? `scale(${s})` : undefined,
+                  zoom: zoom !== 1 ? String(1 / zoom) : undefined,
+                  transform: k !== 1 ? `scale(${k})` : undefined,
                   transformOrigin: "0 0",
                 }}
                 onPointerLeave={() => (window as unknown as { __tmeGlossHost?: GlossHostApi }).__tmeGlossHost?.leave()}

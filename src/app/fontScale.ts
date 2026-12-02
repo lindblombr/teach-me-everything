@@ -15,7 +15,13 @@ const STEP = 1.1;
 function setZoom(v: number) {
   const style = document.documentElement.style as CSSStyleDeclaration & { zoom?: string };
   style.zoom = String(v);
+  // Widget frames can't inherit ancestor zoom (WKWebView renders iframe
+  // contents at effective zoom 1), so they re-apply the scale themselves —
+  // they need to know when it changes.
+  window.dispatchEvent(new CustomEvent("tme:font-scale", { detail: v }));
 }
+
+export const FONT_SCALE_EVENT = "tme:font-scale";
 
 export function loadScale(): number {
   const v = parseFloat(localStorage.getItem(KEY) ?? "1");
