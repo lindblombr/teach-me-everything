@@ -240,6 +240,16 @@ export default function App() {
   const terms = session?.terms ?? EMPTY_TERMS;
   const [activeTerm, setActiveTerm] = useState<string | null>(null); // word|sentence80 key
   const [termFlash, setTermFlash] = useState(false);
+  // The card can cover a tall visual, so the pane collapses to a slim
+  // strip with a disclosure chevron; the choice persists across restarts.
+  const [termsCollapsed, setTermsCollapsed] = useState(() => {
+    try { return localStorage.getItem("tme.termsCollapsed") === "1"; } catch { return false; }
+  });
+  const toggleTermsCollapsed = () =>
+    setTermsCollapsed((c) => {
+      try { localStorage.setItem("tme.termsCollapsed", c ? "0" : "1"); } catch { /* private mode */ }
+      return !c;
+    });
   const termKey = (w: string, sn: string) => w.toLowerCase() + "|" + sn.slice(0, 80);
   const upsertTerm = (d: { word: string; sentence: string; src: "chat" | "widget" }, def: string, pending: boolean, save: boolean) => {
     const s = sessionRef.current;
@@ -263,6 +273,10 @@ export default function App() {
   // final definition. No tooltip anywhere.
   const onTermLookup = useCallback((d: GlossLookup) => {
     if (!d.sid || d.sid !== sessionRef.current?.id) return; // session switched mid-dwell
+    // A fresh lookup is an explicit 'show me' — surface it even if the pane
+    // was collapsed. The persisted resting state is untouched: the next app
+    // start still honors the last manual collapse.
+    setTermsCollapsed(false);
     const idx = upsertTerm(d, "", true, false);
     if (idx != null && idx < 0) {
       setTermFlash(true);
@@ -560,10 +574,16 @@ export default function App() {
           )}
         </div>
 
-        <div className={`term-pane${termFlash ? " flash" : ""}`}>
+        <div className={`term-pane${termFlash ? " flash" : ""}${termsCollapsed ? " collapsed" : ""}`}>
           <div className={`term-head${termFlash ? " flash" : ""}`}>
             <h2>Terminology</h2>
-            {terms.length > 0 && (
+            {termsCollapsed && activeTermEntry && (
+              <span className="term-peek" title={activeTermEntry.def || activeTermEntry.word}>
+                {activeTermEntry.word}
+                <span className="pk-count">{activeTermIdx + 1}/{terms.length}</span>
+              </span>
+            )}
+            {!termsCollapsed && terms.length > 0 && (
               <div className="visuals-nav">
                 <button className="visual-btn" onClick={() => stepTerm(-1)} disabled={terms.length < 2} title="Previous word (←)">
                   ◀
@@ -588,8 +608,16 @@ export default function App() {
                 </span>
               </div>
             )}
+            <button
+              className="term-collapse"
+              onClick={toggleTermsCollapsed}
+              aria-expanded={!termsCollapsed}
+              title={termsCollapsed ? "Expand terminology" : "Collapse terminology"}
+            >
+              {termsCollapsed ? "\u25B8" : "\u25BE"}
+            </button>
           </div>
-          {activeTermEntry ? (
+          {!termsCollapsed && (activeTermEntry ? (
             <div className={`term-card${activeTermEntry.pending && !activeTermEntry.def ? " pending" : ""}`} key={activeTerm}>
               <div className="term-word">{activeTermEntry.word}</div>
               <div className="term-def">
@@ -619,7 +647,7 @@ export default function App() {
             <div className="empty-note">
               Hold the pointer on any word — chat or visual — and its definition lands here, saved for this lesson.
             </div>
-          )}
+          ))}
         </div>
       </aside>
 
