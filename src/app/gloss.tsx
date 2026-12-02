@@ -1,14 +1,16 @@
 // Hover-to-define: park the pointer on any word → it highlights fast
 // (GLOSS_HIGHLIGHT_MS) with a left→right fill showing how much dwell is left
-// (GLOSS_HOLD_MS total), then the lookup runs and the definition lands in the
-// Terminology pane (and a quick tooltip in place). The definition comes from
-// the session's own model (it is the only thing that knows both the
-// conversation and the calibration), one-shot, cached.
+// (GLOSS_HOLD_MS total). When the fill completes there is NO tooltip: the
+// lookup lands as a card in the session's Terminology pane, which streams
+// the definition in. The definition comes from the session's own model (it
+// is the only thing that knows both the conversation and the calibration),
+// one-shot, cached.
 
 import { useEffect, useRef, useState } from "react";
 import { streamChat } from "../core/providers";
 import { setTraceCtx } from "../core/trace";
 import { loadSettings, modelConfig } from "./settings";
+import { loadScale } from "./fontScale";
 
 export const GLOSS_HOLD_MS = 3000;
 /** How fast the word gets highlighted after the pointer parks on it. */
@@ -38,6 +40,8 @@ export type GlossSource = "chat" | "widget";
 
 /** A completed lookup — the Terminology pane's unit of memory. */
 export type GlossDefined = { word: string; def: string; sentence: string; src: GlossSource };
+/** A lookup that has just armed (fill finished, model thinking). */
+export type GlossLookup = { word: string; sentence: string; src: GlossSource };
 
 /** Widget frames reach the GlossLayer through this window-registered API —
  *  the sandbox's opaque origin makes parent-side caretRangeFromPoint blind
@@ -96,7 +100,7 @@ export function wordAtPoint(x: number, y: number): { word: string; sentence: str
       return false;
     }) ?? text.slice(Math.max(0, a - 120), Math.min(text.length, b + 120));
   })();
-  // rect of just the word for tooltip anchoring
+  // rect of JUST THE WORD — the highlight box (not the pointer point!)
   const range = document.createRange();
   try {
     range.setStart(node, a);
@@ -138,7 +142,7 @@ export async function defineWord(
     {
       onText: (c) => {
         text += c;
-        // stream partials so the tooltip is alive during slow local models
+        // stream partials so the Terminology card is alive during slow models
         const first = text.split("\n")[0].replace(/^["'`*\s]+/, "");
         if (first) onProgress?.(first.slice(0, 220));
       },
@@ -158,56 +162,76 @@ function cachePut(k: string, v: string) {
   if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
 }
 
+/** The visual box the highlight must sit on, in EYE coordinates (viewport
+ *  px). Both sources — chat Range rects and widget-bridge screen maps — are
+ *  already in this space; CSS placement is corrected empirically below. */
+type VisBox = { x: number; y: number; w: number; h: number };
 type HoverState = {
   word: string;
-  x: number;
-  y: number;
+  px: number; // pointer position — wander check ONLY, never the box
+  py: number;
+  box: VisBox; // the WORD's visual box — what the highlight must cover
   sentence: string;
   src: GlossSource;
-  hlTimer: number; // -> highlight appears
-  dwellTimer: number; // -> lookup runs
+  hlTimer: number;
+  dwellTimer: number;
+};
+type HlState = {
+  key: number; // restarts the CSS fill per hover
+  target: VisBox; // where the box must END UP (visual px)
+  x: number; // current CSS placement (converges toward target)
+  y: number;
+  w: number;
+  h: number;
 };
 
 export function GlossLayer({
   containerRef,
   getCtx,
-  onTeach,
+  onLookup,
+  onProgress,
   onDefined,
 }: {
   containerRef: React.RefObject<HTMLDivElement | null>;
   getCtx: (sentence: string) => GlossCtx;
-  onTeach: (word: string) => void;
-  /** Fires for every COMPLETED definition (fresh or cached), so the session
-   *  can keep a durable Terminology record; the parent dedupes. */
+  /** Fill finished, lookup armed — open the Terminology card in "looking
+   *  up" state. Cache hits fire this immediately followed by onDefined. */
+  onLookup: (d: GlossLookup) => void;
+  /** Streaming partial of the definition. */
+  onProgress: (d: GlossLookup & { partial: string }) => void;
+  /** Final definition (fresh or cached). */
   onDefined: (d: GlossDefined) => void;
 }) {
-  const [tip, setTip] = useState<{ word: string; x: number; y: number; def: string; loading: boolean } | null>(null);
-  // The highlight overlay: viewport-px box around the word being dwelt on.
-  // `key` restarts the CSS fill animation for each fresh hover.
-  const [hl, setHl] = useState<{ word: string; x: number; y: number; w: number; h: number; key: number } | null>(null);
+  const [hl, setHl] = useState<HlState | null>(null);
   const hover = useRef<HoverState | null>(null);
   const reqRef = useRef<AbortController | null>(null);
-  const tipRef = useRef(tip);
-  tipRef.current = tip;
-  const onDefinedRef = useRef(onDefined);
-  onDefinedRef.current = onDefined;
+  // Callbacks change every render; route through a ref so listeners mount once.
+  const cbs = useRef({ getCtx, onLookup, onProgress, onDefined });
+  cbs.current = { getCtx, onLookup, onProgress, onDefined };
 
   // Shared machine for BOTH paths (chat pointermove and the widget bridge):
-  // park on a word -> highlight at 200 ms with a fill that sweeps left→right
-  // over the remaining dwell -> at 3 s the lookup paints. Any wander, word
-  // change, leave, click or scroll disarms both timers.
-  const beginHover = (word: string, x: number, y: number, w: number, h: number, sentence: string, src: GlossSource) => {
+  // park on a word -> highlight THE WORD at 200 ms with a fill sweeping
+  // left→right over the remaining dwell -> at 3 s the lookup runs and its
+  // card lives in the Terminology pane. Any wander, word change, leave,
+  // click or scroll disarms both timers.
+  const beginHover = (word: string, px: number, py: number, box: VisBox, sentence: string, src: GlossSource) => {
     const cur = hover.current;
-    if (cur && cur.word === word && Math.abs(x - cur.x) <= 8 && Math.abs(y - cur.y) <= 8) return; // still parked
+    if (cur && cur.word === word && Math.abs(px - cur.px) <= 8 && Math.abs(py - cur.py) <= 8) return; // still parked
     endHover();
     const hlTimer = window.setTimeout(() => {
-      if (hover.current?.word === word) setHl({ word, x, y, w, h, key: Date.now() });
+      if (hover.current?.word === word) {
+        // Seed with the app's own zoom (the correction effect re-measures and
+        // fixes in one frame if the engine disagrees — but this way even the
+        // first painted frame lands on the word).
+        const S0 = loadScale();
+        setHl({ key: Date.now(), target: box, x: box.x / S0, y: box.y / S0, w: box.w / S0, h: box.h / S0 });
+      }
     }, GLOSS_HIGHLIGHT_MS);
     const dwellTimer = window.setTimeout(() => {
-      setHl(null); // the fill completed its job; the answer arrives next
-      paint(word, x, y, w, h, sentence, src);
+      setHl(null); // the fill completed its job; activity continues in the pane
+      lookup(word, sentence, src);
     }, GLOSS_HOLD_MS);
-    hover.current = { word, x, y, sentence, src, hlTimer, dwellTimer };
+    hover.current = { word, px, py, box, sentence, src, hlTimer, dwellTimer };
   };
   const endHover = () => {
     const cur = hover.current;
@@ -219,62 +243,72 @@ export function GlossLayer({
     reqRef.current?.abort();
     reqRef.current = null;
     setHl(null);
-    setTip(null);
   };
 
-  const paint = (word: string, x0: number, y0: number, _w: number, h: number, sentence: string, src: GlossSource) => {
-    const rect = { left: x0, top: y0, bottom: y0 + h, right: x0 + _w, width: _w, height: h } as DOMRect;
+  const lookup = (word: string, sentence: string, src: GlossSource) => {
     const key = word.toLowerCase() + "|" + sentence.slice(0, 80);
     const cached = cache.get(key);
-    const x = Math.max(10, Math.min(window.innerWidth - 290, rect.left));
-    const y = rect.top > 120 ? rect.top - 8 : rect.bottom + 44; // above the word (flipped below near top)
     if (cached) {
-      setTip({ word, x, y, def: cached, loading: false });
-      onDefinedRef.current({ word, def: cached, sentence, src });
+      cbs.current.onLookup({ word, sentence, src });
+      cbs.current.onDefined({ word, def: cached, sentence, src });
       return;
     }
-    setTip({ word, x, y, def: "", loading: true });
+    cbs.current.onLookup({ word, sentence, src });
     const ctrl = new AbortController();
     reqRef.current = ctrl;
-    defineWord(
-      word,
-      getCtxRef.current(sentence),
-      ctrl.signal,
-      (partial) => {
-        if (tipRef.current?.word === word) setTip({ word, x, y, def: partial, loading: true });
-      }
-    )
+    defineWord(word, cbs.current.getCtx(sentence), ctrl.signal, (partial) => {
+      cbs.current.onProgress({ word, sentence, src, partial });
+    })
       .then((def) => {
-        if (ctrl.signal.aborted) return;
-        const text = def || "(no definition — check the model in Settings ⚙)";
-        if (def) {
-          cachePut(key, def);
-          onDefinedRef.current({ word, def, sentence, src });
-        }
-        if (tipRef.current?.word === word) setTip({ word, x, y, def: text, loading: false });
+        if (ctrl.signal.aborted || !def) return;
+        cachePut(key, def);
+        cbs.current.onDefined({ word, def, sentence, src });
       })
-      .catch((e) => {
-        if (ctrl.signal.aborted) return;
-        const msg = e instanceof Error && /401|Unauthorized/i.test(e.message)
-          ? "(model rejected the request — check the key in Settings ⚙)"
-          : "(no definition available right now)";
-        if (tipRef.current?.word === word) setTip({ word, x, y, def: msg, loading: false });
+      .catch(() => {
+        // the pending card gives up its spinner on its own timer; the word
+        // simply never "completes" — better than an error string in the pane
       });
   };
 
-  // getCtx/onTeach change on nearly every render; route through refs so the
-  // listener wiring below mounts once.
-  const getCtxRef = useRef(getCtx);
-  getCtxRef.current = getCtx;
+  // Empirical placement correction: `position: fixed` under the app's CSS
+  // zoom interprets left/top/width in UNZOOMED px (visual = css × zoom) in
+  // some engines and in visual px in others — Chrome measured dx=207px off
+  // at 1.25× for a word near mid-screen. Measure the overlay's OWN visual
+  // rect against the target, derive the effective scale from its rendered
+  // width, and converge. Engine-agnostic; typically done in one frame.
+  // Measurement lives INSIDE the effect (which runs after commit) so every
+  // measurement sees the last placement — chaining rAF after setState races
+  // React's commit and repeatedly re-adds the same delta.
+  const hlRef = useRef<HTMLDivElement | null>(null);
+  const triesRef = useRef(0);
+  const lastKeyRef = useRef(0);
+  useEffect(() => {
+    if (!hl) return;
+    if (lastKeyRef.current !== hl.key) {
+      lastKeyRef.current = hl.key;
+      triesRef.current = 0;
+    }
+    const el = hlRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const dx = hl.target.x - r.left;
+    const dy = hl.target.y - r.top;
+    if ((Math.abs(dx) <= 1 && Math.abs(dy) <= 1) || r.width <= 0) return;
+    const S = r.width / hl.w;
+    if (triesRef.current++ >= 4 || S <= 0) return; // give up rather than loop
+    setHl((h) =>
+      h && { ...h, x: h.x + dx / S, y: h.y + dy / S, w: Math.max(4, h.target.w / S), h: Math.max(4, h.target.h / S) }
+    );
+  }, [hl]);
 
   // Widget hover bridge: coordinates are already screen px (WidgetFrame
-  // mapped them through the rendered iframe). dwell rules come from the
+  // mapped them through the rendered iframe). Dwell rules come from the
   // shared machine above — identical to the chat path.
   useEffect(() => {
     const host: GlossHostApi = {
       hover(hit) {
         if (!isGlossable(hit.word)) { endHover(); return; }
-        beginHover(hit.word, hit.x, hit.y, hit.w, hit.h, hit.sentence, "widget");
+        beginHover(hit.word, hit.x, hit.y, { x: hit.x, y: hit.y, w: hit.w, h: hit.h }, hit.sentence, "widget");
       },
       clear() { endHover(); },
       leave() { endHover(); },
@@ -294,12 +328,19 @@ export function GlossLayer({
       const hit = wordAtPoint(e.clientX, e.clientY);
       if (!hit) {
         const cur = hover.current;
-        // ignore movement inside the currently highlighted word's own box
-        if (cur && cur.src === "chat" && Math.abs(e.clientX - cur.x) <= 8 && Math.abs(e.clientY - cur.y) <= 8) return;
+        // ignore micro-movement while still parked on the current word
+        if (cur && Math.abs(e.clientX - cur.px) <= 8 && Math.abs(e.clientY - cur.py) <= 8) return;
         endHover();
         return;
       }
-      beginHover(hit.word, e.clientX, e.clientY, hit.rect.width, hit.rect.height, hit.sentence, "chat");
+      beginHover(
+        hit.word,
+        e.clientX,
+        e.clientY,
+        { x: hit.rect.left, y: hit.rect.top, w: hit.rect.width, h: hit.rect.height },
+        hit.sentence,
+        "chat"
+      );
     };
     root.addEventListener("pointermove", onMove);
     root.addEventListener("pointerleave", endHover);
@@ -315,40 +356,21 @@ export function GlossLayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [containerRef]);
 
+  if (!hl) return null;
   return (
-    <>
-      {hl && (
-        <div
-          key={hl.key}
-          className="gloss-hl"
-          style={{
-            left: hl.x,
-            top: hl.y,
-            width: hl.w,
-            height: hl.h,
-            ["--gloss-fill" as string]: `${GLOSS_HOLD_MS - GLOSS_HIGHLIGHT_MS}ms`,
-          }}
-        >
-          <span className="gloss-hl-fill" />
-        </div>
-      )}
-      {tip && (
-        <div className="gloss-tip" style={{ left: tip.x, top: tip.y }}>
-          <span className="gloss-word">{tip.word}</span>
-          {tip.loading ? <span className="gloss-def loading">defining…</span> : <span className="gloss-def">{tip.def}</span>}
-          {!tip.loading && (
-            <button
-              className="gloss-teach"
-              onClick={(e) => {
-                e.stopPropagation();
-                onTeach(tip.word);
-              }}
-            >
-              🎓 teach me this word
-            </button>
-          )}
-        </div>
-      )}
-    </>
+    <div
+      key={hl.key}
+      ref={hlRef}
+      className="gloss-hl"
+      style={{
+        left: hl.x,
+        top: hl.y,
+        width: hl.w,
+        height: hl.h,
+        ["--gloss-fill" as string]: `${GLOSS_HOLD_MS - GLOSS_HIGHLIGHT_MS}ms`,
+      }}
+    >
+      <span className="gloss-hl-fill" />
+    </div>
   );
 }

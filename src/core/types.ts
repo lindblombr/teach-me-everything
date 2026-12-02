@@ -65,10 +65,13 @@ export type Session = {
 /** One saved vocabulary lookup — what the Terminology pane cycles through. */
 export type TermEntry = {
   word: string;
+  /** "" while the lookup is still in flight (streaming partials fill it) */
   def: string;
   sentence: string;
   ts: number;
   src: "chat" | "widget";
+  /** true from the moment the dwell timer completes until def lands */
+  pending?: boolean;
 };
 
 // ─── Model config ──────────────────────────────────────────────────────────

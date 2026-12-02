@@ -20,7 +20,7 @@ import {
 } from "./settings";
 import { renderMarkdown } from "./markdown";
 import { WidgetFrame } from "./WidgetFrame";
-import { GlossLayer, type GlossDefined } from "./gloss";
+import { GlossLayer, type GlossDefined, type GlossLookup } from "./gloss";
 import appIcon from "./assets/appicon.png";
 
 type Streaming = { live: string; tool: string } | null;
@@ -75,6 +75,11 @@ export default function App() {
   const selectSession = async (id: string) => {
     const s = await sessionStore.load(id);
     if (s) {
+      // zombie pending cards from a killed lookup would spin forever — sweep
+      if (s.terms?.some((t) => t.pending && !t.def)) {
+        s.terms = s.terms.filter((t) => !(t.pending && !t.def));
+        void sessionStore.save(s);
+      }
       absorbCurricula(s, 0);
       setSession({ ...s });
     }
@@ -236,25 +241,46 @@ export default function App() {
   const [activeTerm, setActiveTerm] = useState<string | null>(null); // word|sentence80 key
   const [termFlash, setTermFlash] = useState(false);
   const termKey = (w: string, sn: string) => w.toLowerCase() + "|" + sn.slice(0, 80);
-  const addTerm = useCallback((d: GlossDefined) => {
+  const upsertTerm = (d: { word: string; sentence: string; src: "chat" | "widget" }, def: string, pending: boolean, save: boolean) => {
     const s = sessionRef.current;
-    if (!s || !d.def) return;
+    if (!s) return;
     const list = s.terms ?? [];
     const k = termKey(d.word, d.sentence);
     const idx = list.findIndex((e) => termKey(e.word, e.sentence) === k);
-    const entry = { word: d.word, def: d.def, sentence: d.sentence, ts: Date.now(), src: d.src };
+    const entry = { word: d.word, def, sentence: d.sentence, ts: Date.now(), src: d.src, pending };
     // Same word+context re-looked-up refreshes its slot; new words append,
     // which is what counts as an "arrival".
     const next = idx >= 0 ? list.map((e, i) => (i === idx ? entry : e)) : [...list, entry];
     s.terms = next;
     s.updatedAt = Date.now();
-    void sessionStore.save(s);
+    if (save) void sessionStore.save(s);
     setSession({ ...s });
     setActiveTerm(k);
-    if (idx < 0) {
+    return idx;
+  };
+  // Dwell finished → the lookup's WHOLE life happens in the pane: the card
+  // appears immediately ("looking it up…"), streams partials, settles on the
+  // final definition. No tooltip anywhere.
+  const onTermLookup = useCallback((d: GlossLookup) => {
+    const idx = upsertTerm(d, "", true, false);
+    if (idx != null && idx < 0) {
       setTermFlash(true);
       window.setTimeout(() => setTermFlash(false), 1800);
     }
+    // if the model dies quietly, the card gives up honestly rather than spin
+    const k = termKey(d.word, d.sentence);
+    window.setTimeout(() => {
+      const s = sessionRef.current;
+      const e = s?.terms?.find((x) => termKey(x.word, x.sentence) === k);
+      if (e?.pending && !e.def) upsertTerm(d, "(nothing came back — the model is busy or misconfigured; check ⚙)", false, true);
+    }, 120_000);
+  }, []);
+  const onTermProgress = useCallback((d: GlossLookup & { partial: string }) => {
+    upsertTerm(d, d.partial, true, false); // streaming partial; persisted only at completion
+  }, []);
+  const addTerm = useCallback((d: GlossDefined) => {
+    if (!d.def) return;
+    upsertTerm(d, d.def, false, true);
   }, []);
   const activeTermIdx = terms.findIndex((t) => termKey(t.word, t.sentence) === activeTerm);
   const activeTermEntry = activeTermIdx >= 0 ? terms[activeTermIdx] : null;
@@ -468,10 +494,8 @@ export default function App() {
                 .join(" ")
                 .slice(-900),
           })}
-          onTeach={(word) => {
-            if (streaming) return;
-            send(`What does "${word}" mean? Teach me the word itself — not just a dictionary definition — the way it is being used here.`);
-          }}
+          onLookup={onTermLookup}
+          onProgress={onTermProgress}
           onDefined={addTerm}
         />
       </main>
@@ -562,22 +586,29 @@ export default function App() {
             )}
           </div>
           {activeTermEntry ? (
-            <div className="term-card" key={activeTerm}>
+            <div className={`term-card${activeTermEntry.pending && !activeTermEntry.def ? " pending" : ""}`} key={activeTerm}>
               <div className="term-word">{activeTermEntry.word}</div>
-              <div className="term-def">{activeTermEntry.def}</div>
+              <div className="term-def">
+                {activeTermEntry.def || (
+                  <span className="term-looking">📖 looking it up<span className="term-dots">…</span></span>
+                )}
+              </div>
               <div className="term-sent">“{activeTermEntry.sentence.trim().slice(0, 220)}”</div>
               <div className="term-foot">
                 <span className="term-meta">
                   {new Date(activeTermEntry.ts).toLocaleTimeString()} · from {activeTermEntry.src === "widget" ? "a visual" : "the lesson"}
                 </span>
-                <button
-                  className="gloss-teach"
-                  onClick={() =>
-                    send(`What does "${activeTermEntry.word}" mean? Teach me the word itself — not just a dictionary definition — the way it is being used here.`)
-                  }
-                >
-                  🎓 teach me this word
-                </button>
+                {!!activeTermEntry.def && (
+                  <button
+                    className="gloss-teach"
+                    onClick={() => {
+                      if (streaming) return;
+                      send(`What does "${activeTermEntry.word}" mean? Teach me the word itself — not just a dictionary definition — the way it is being used here.`);
+                    }}
+                  >
+                    🎓 teach me this word
+                  </button>
+                )}
               </div>
             </div>
           ) : (
