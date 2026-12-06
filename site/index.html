@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Teach Me Everything — an AI tutor that never hands you the answer</title>
+<meta name="description" content="Teach Me Everything is an AI learning harness focused on one job: teaching anyone anything through guided, multimodal, progressive lessons. Calibration, curricula, sandboxed interactive widgets, and grounded facts — with guardrails that make cheating impossible.">
+<link rel="icon" type="image/png" href="assets/tme-icon.png">
+<link rel="apple-touch-icon" href="assets/tme-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  /* ============================================================
+     Teach Me Everything — product site
+     Palette derived from the app icon: deep indigo ground,
+     teal outline accent, periwinkle board, tassel cream.
+     Same design language as Macaddy / Keelog siblings.
+     ============================================================ */
+  :root{
+    --bg-0:#14173B;          /* deepest indigo (page ground) */
+    --bg-1:#1F2357;          /* icon background indigo */
+    --bg-2:#262B6B;          /* raised indigo */
+    --bg-3:#2A2F75;          /* raised card */
+    --ink:#EDEFFB;
+    --ink-dim:#A9AED6;
+    --ink-faint:#767CA8;
+    --teal:#40D2C2;          /* icon outline — brand accent */
+    --teal-hi:#6FE3D6;
+    --peri:#7C86F2;          /* board fill — secondary accent */
+    --peri-deep:#5C63C8;
+    --tassel:#F6F5B6;        /* tassel cream — action accent */
+    --tassel-hi:#FBFAD9;
+    --ok:#43D07C;
+    --warn:#F0B429;
+    --fail:#E5544B;
+    --line:rgba(124,134,242,.18);
+    --line-soft:rgba(169,174,214,.12);
+    --card:rgba(42,47,117,.60);
+    --radius:16px;
+    --font-display:"Space Grotesk",system-ui,-apple-system,sans-serif;
+    --font-body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --font-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  @media (prefers-reduced-motion:reduce){
+    html{scroll-behavior:auto}
+    *,*::before,*::after{animation-duration:.001s!important;animation-iteration-count:1!important;transition-duration:.001s!important}
+  }
+  body{font-family:var(--font-body);background:var(--bg-0);color:var(--ink);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+  ::selection{background:var(--teal);color:#10122B}
+  a{color:inherit;text-decoration:none}
+  img{display:block;max-width:100%}
+  .wrap{max-width:1120px;margin:0 auto;padding:0 24px}
+  .mono{font-family:var(--font-mono)}
+
+  header{position:sticky;top:0;z-index:50;background:rgba(20,23,59,.82);backdrop-filter:blur(12px);border-bottom:1px solid var(--line-soft)}
+  nav{display:flex;align-items:center;gap:28px;height:64px}
+  .brand{display:flex;align-items:center;gap:11px;font-family:var(--font-display);font-weight:700;font-size:1.15rem;letter-spacing:.01em}
+  .brand img{width:34px;height:34px;border-radius:8px}
+  .nav-links{display:flex;gap:24px;margin-left:auto;font-size:.92rem;color:var(--ink-dim)}
+  .nav-links a{transition:color .15s}
+  .nav-links a:hover{color:var(--teal)}
+  .btn{display:inline-flex;align-items:center;gap:9px;font-family:var(--font-display);font-weight:600;font-size:.95rem;padding:11px 20px;border-radius:11px;border:1px solid transparent;cursor:pointer;transition:transform .15s,box-shadow .15s,background .15s,border-color .15s;white-space:nowrap}
+  .btn-primary{background:var(--tassel);color:#23264F;box-shadow:0 6px 20px rgba(246,245,182,.22)}
+  .btn-primary:hover{background:var(--tassel-hi);transform:translateY(-1px);box-shadow:0 10px 26px rgba(246,245,182,.30)}
+  .btn-ghost{border-color:var(--line);color:var(--ink)}
+  .btn-ghost:hover{border-color:var(--teal);color:var(--teal)}
+  .btn-sm{padding:8px 15px;font-size:.88rem}
+
+  .hero{position:relative;background:radial-gradient(1100px 520px at 80% -10%,rgba(64,210,194,.16),transparent 60%),radial-gradient(900px 480px at 6% 10%,rgba(92,99,200,.28),transparent 55%),linear-gradient(180deg,var(--bg-1) 0%,var(--bg-0) 80%);border-bottom:1px solid var(--line-soft);overflow:hidden}
+  /* tassel-drop motif */
+  .hero::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:repeating-linear-gradient(90deg,var(--tassel) 0 26px,transparent 26px 60px);opacity:.30}
+  .hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:56px;align-items:center;padding:88px 0 96px}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:.78rem;letter-spacing:.14em;text-transform:uppercase;color:var(--teal);border:1px solid var(--line);border-radius:999px;padding:6px 14px;margin-bottom:22px}
+  .eyebrow .dot{width:7px;height:7px;border-radius:50%;background:var(--teal);box-shadow:0 0 10px var(--teal)}
+  h1{font-family:var(--font-display);font-weight:700;font-size:clamp(2.3rem,4.6vw,3.5rem);line-height:1.08;letter-spacing:-.015em;text-wrap:balance;margin-bottom:20px}
+  .lede{font-size:1.13rem;color:var(--ink-dim);max-width:34rem;margin-bottom:30px}
+  .cta-row{display:flex;gap:14px;flex-wrap:wrap}
+  .hero-shot{background:var(--card);border:1px solid var(--line-soft);border-radius:var(--radius);padding:14px;box-shadow:0 24px 60px rgba(0,0,0,.4)}
+  .hero-shot img{border-radius:10px;width:100%}
+  .hero-shot .cap{font-family:var(--font-mono);font-size:.74rem;color:var(--ink-faint);padding:10px 6px 2px;text-align:center}
+
+  section{padding:84px 0}
+  .sec-head{max-width:42rem;margin-bottom:44px}
+  .kicker{font-family:var(--font-mono);font-size:.78rem;letter-spacing:.16em;text-transform:uppercase;color:var(--teal);margin-bottom:12px}
+  h2{font-family:var(--font-display);font-weight:700;font-size:clamp(1.7rem,3.2vw,2.4rem);line-height:1.12;letter-spacing:-.01em;text-wrap:balance;margin-bottom:14px}
+  .sec-head p{color:var(--ink-dim);font-size:1.05rem}
+
+  .grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+  .grid-2{display:grid;grid-template-columns:repeat(2,1fr);gap:20px}
+  .card{background:var(--card);border:1px solid var(--line-soft);border-radius:var(--radius);padding:26px}
+  .card h3{font-family:var(--font-display);font-size:1.12rem;font-weight:600;margin-bottom:10px}
+  .card p{color:var(--ink-dim);font-size:.95rem}
+  .card .ico{width:40px;height:40px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:rgba(64,210,194,.10);border:1px solid var(--line);margin-bottom:16px;font-size:1.2rem}
+  .rules{counter-reset:rule}
+  .rule{display:flex;gap:18px;background:var(--card);border:1px solid var(--line-soft);border-radius:var(--radius);padding:22px 24px;margin-bottom:14px}
+  .rule::before{counter-increment:rule;content:"0" counter(rule);font-family:var(--font-mono);font-size:1.05rem;color:var(--tassel);font-weight:600;flex:0 0 auto;padding-top:2px}
+  .rule h3{font-family:var(--font-display);font-size:1.05rem;font-weight:600;margin-bottom:6px}
+  .rule p{color:var(--ink-dim);font-size:.93rem}
+
+  .flow{display:grid;grid-template-columns:repeat(5,1fr);gap:14px}
+  .step{background:var(--card);border:1px solid var(--line-soft);border-radius:14px;padding:20px 16px}
+  .step .n{font-family:var(--font-mono);font-size:.72rem;color:var(--teal);letter-spacing:.1em;margin-bottom:10px}
+  .step h4{font-family:var(--font-display);font-size:1rem;font-weight:600;margin-bottom:8px}
+  .step p{font-size:.85rem;color:var(--ink-dim)}
+
+  table.wire{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line-soft);border-radius:var(--radius);overflow:hidden;font-size:.92rem}
+  table.wire th{font-family:var(--font-mono);font-size:.74rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint);text-align:left;padding:14px 18px;border-bottom:1px solid var(--line-soft)}
+  table.wire td{padding:14px 18px;border-bottom:1px solid var(--line-soft);color:var(--ink-dim);vertical-align:top}
+  table.wire tr:last-child td{border-bottom:none}
+  table.wire td:first-child{color:var(--ink);font-weight:600;font-family:var(--font-display)}
+  table.wire .mono{font-size:.84rem}
+
+  pre.code{background:#0E1130;border:1px solid var(--line-soft);border-radius:14px;padding:22px;overflow-x:auto;font-family:var(--font-mono);font-size:.84rem;line-height:1.7;color:var(--ink-dim)}
+  pre.code .c{color:var(--ink-faint)}
+  pre.code .k{color:var(--teal)}
+  pre.code .s{color:var(--tassel)}
+
+  .quote{border-left:3px solid var(--tassel);padding:6px 0 6px 22px;color:var(--ink-dim);font-size:1.05rem;max-width:46rem}
+  .quote strong{color:var(--ink)}
+
+  .honest{background:var(--bg-1);border:1px solid var(--line-soft);border-radius:var(--radius);padding:26px}
+  .honest li{color:var(--ink-dim);font-size:.93rem;margin:0 0 10px 18px}
+  .honest li:last-child{margin-bottom:0}
+
+  footer{border-top:1px solid var(--line-soft);padding:44px 0;color:var(--ink-faint);font-size:.9rem}
+  .foot{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+  .foot a{color:var(--ink-dim)} .foot a:hover{color:var(--teal)}
+  .foot .sp{margin-left:auto}
+
+  @media (max-width:900px){
+    .hero-grid{grid-template-columns:1fr;padding:64px 0 72px}
+    .grid-3,.flow{grid-template-columns:1fr}
+    .grid-2{grid-template-columns:1fr}
+    .nav-links{display:none}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="#top">
+        <img src="assets/tme-icon.png" alt="Teach Me Everything logo">
+        Teach Me Everything
+      </a>
+      <div class="nav-links">
+        <a href="#rules">The rules</a>
+        <a href="#how">How a lesson works</a>
+        <a href="#models">Bring your model</a>
+        <a href="#quickstart">Quickstart</a>
+      </div>
+      <a class="btn btn-ghost btn-sm" href="../">← lab4t projects</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- ============ HERO ============ -->
+  <div class="hero">
+    <div class="wrap">
+      <div class="hero-grid">
+        <div>
+          <span class="eyebrow"><span class="dot"></span> v0.1 · desktop + browser · your choice of model</span>
+          <h1>An AI tutor that<br>never hands you<br>the answer.</h1>
+          <p class="lede">
+            Teach Me Everything is an AI learning harness in the spirit of Claude Code and
+            Hermes — but laser-focused on one job: <strong>teaching anyone anything</strong>,
+            through guided, multimodal, progressive lessons. Calibration first, then a real
+            curriculum, interactive visuals you manipulate, and knowledge checks that adapt
+            to your confusion.
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#quickstart">Get started</a>
+            <a class="btn btn-ghost" href="#rules">Read the rules</a>
+          </div>
+        </div>
+        <div class="hero-shot">
+          <img src="assets/tme-lesson.png" alt="A Teach Me Everything lesson in progress: chat with an interactive widget">
+          <div class="cap">a live lesson — chat, curriculum panel, and a sandboxed interactive widget</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ RULES ============ -->
+  <section id="rules">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="kicker">The five bedrock rules</div>
+        <h2>Guardrailed for teaching — and nothing else.</h2>
+        <p>The agent is tooled and constrained for one purpose only. These rules are
+        enforced in every interaction, not left to the model's discretion.</p>
+      </div>
+      <div class="rules">
+        <div class="rule"><div><h3>Never hand over the answer.</h3>
+          <p>The learner produces it; the tutor runs a hint ladder. Even under "just tell me
+          the number," the hint ladder holds.</p></div></div>
+        <div class="rule"><div><h3>Multi-modal is the order of the day.</h3>
+          <p>Every new concept gets an interactive visual — sandboxed HTML/JS the model
+          writes on the fly. Intuition <em>and</em> rote.</p></div></div>
+        <div class="rule"><div><h3>Facts are grounded.</h3>
+          <p>Web search and page fetches cross-check verifiable claims before they're taught.
+          The tutor never invents information.</p></div></div>
+        <div class="rule"><div><h3>A 12-year-old and a PhD get the same story.</h3>
+          <p>Calibrate → roadmap → multimodal materials → assessment → remediation offramps
+          → a rewarding pace. Same engine, tuned to you.</p></div></div>
+        <div class="rule"><div><h3>Never produce usable artifacts.</h3>
+          <p>No essays, no re-written text, no solved problems, no submission-ready diagrams.
+          Review mode critiques but never rewrites. Teaching visuals are watermarked:
+          <span class="mono">"Teach Me Everything · concept illustration · not learner work."</span></p></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ HOW ============ -->
+  <section id="how" style="background:var(--bg-1);border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="kicker">How a lesson works</div>
+        <h2>Calibration → curriculum → widgets → checks → remediation.</h2>
+        <p>Every session is a real agent loop with tools — but the tools only ever serve
+        the lesson. Confusion is a feature: press the button and the tutor diagnoses your
+        mental model, then builds a side-curriculum from it.</p>
+      </div>
+      <div class="flow">
+        <div class="step"><div class="n">01</div><h4>Calibrate</h4><p>Up to three plain-language questions before any teaching starts.</p></div>
+        <div class="step"><div class="n">02</div><h4>Curriculum</h4><p>A machine-readable roadmap absorbed into a live panel with statuses and side-paths.</p></div>
+        <div class="step"><div class="n">03</div><h4>Widgets</h4><p>Interactive HTML/JS visuals in a CSP-sandboxed, watermarked iframe.</p></div>
+        <div class="step"><div class="n">04</div><h4>Check</h4><p>Knowledge checks with a hint ladder — the answer comes from you.</p></div>
+        <div class="step"><div class="n">05</div><h4>Remediate</h4><p>Confusion triggers one diagnostic question, then a side-curriculum built from your own model.</p></div>
+      </div>
+      <div style="margin-top:34px" class="quote">
+        <strong>Grounded by default.</strong> The <span class="mono">web_search</span> and
+        <span class="mono">fetch_page</span> tools run in-loop — the desktop app uses native
+        Rust commands (DuckDuckGo Lite → Wikipedia driver chain), no API key, no sidecar.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ MODELS ============ -->
+  <section id="models">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="kicker">Bring your model</div>
+        <h2>Any endpoint. Cloud or local. Your keys, your vault.</h2>
+        <p>Pick a preset or wire any OpenAI-compatible endpoint. Keys live in an encrypted
+        vault on disk (XChaCha20-Poly1305, mode 0600) — deliberately not the macOS Keychain,
+        whose ACL checks can prompt or hang.</p>
+      </div>
+      <table class="wire">
+        <thead><tr><th>Preset</th><th>Wire</th><th>Base URL</th><th>Notes</th></tr></thead>
+        <tbody>
+          <tr><td>Anthropic</td><td class="mono">Anthropic Messages</td><td class="mono">https://api.anthropic.com</td><td>direct calls via anthropic-dangerous-direct-browser-access</td></tr>
+          <tr><td>OpenAI</td><td class="mono">Chat Completions</td><td class="mono">https://api.openai.com/v1</td><td>—</td></tr>
+          <tr><td>Ollama</td><td class="mono">Chat Completions</td><td class="mono">http://localhost:11434/v1</td><td>local demo; ships {"think": false} extraBody for qwen3</td></tr>
+          <tr><td>Custom</td><td class="mono">Chat Completions</td><td class="mono">any OpenAI-compatible /v1</td><td>vLLM, LiteLLM, llama.cpp server, proxies…</td></tr>
+        </tbody>
+      </table>
+      <div style="margin-top:26px" class="grid-2">
+        <div class="card">
+          <h3>Framework-free core</h3>
+          <p>The agent harness (<span class="mono">src/core/</span>) has no framework dependencies —
+          streaming adapters, tool loop, wire-history compression, and the bedrock-rule system
+          prompt are portable to iOS/Android/desktop shells.</p>
+        </div>
+        <div class="card">
+          <h3>Cross-platform by design</h3>
+          <p>Tauri v2 desktop today; Expo shells planned around the same core. Sessions and
+          secrets sit behind driver interfaces (localStorage → SQLite, vault drivers swap).</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ QUICKSTART ============ -->
+  <section id="quickstart" style="background:var(--bg-1);border-top:1px solid var(--line-soft)">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="kicker">Quickstart</div>
+        <h2>From clone to first lesson.</h2>
+      </div>
+      <pre class="code"><span class="c"># browser dev</span>
+<span class="k">npm install</span>
+<span class="k">npm run dev</span>          <span class="s">→ http://localhost:5199</span>
+
+<span class="c"># desktop (Tauri window against the same dev server)</span>
+<span class="k">npm run desktop:dev</span>
+
+<span class="c"># signed .app + .dmg</span>
+<span class="k">bash scripts/create-dev-identity.sh</span>   <span class="c"># once per machine</span>
+<span class="k">npm run desktop:build</span>  <span class="s">→ src-tauri/target/release/bundle/</span></pre>
+      <div style="margin-top:26px" class="honest">
+        <strong style="font-family:var(--font-display)">Honest about v0.1.</strong>
+        <ul style="margin-top:10px">
+          <li>Watermarking is deterrence, not enforcement — screenshots exist.</li>
+          <li>Prompt-level guardrails are model-dependent; small models drift (the hint ladder works best on strong models).</li>
+          <li>The browser build stores keys in localStorage for development only.</li>
+          <li>DDG-Lite scraping can be rate-limited; set <span class="mono">SEARXNG_BASE</span> for reliability.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span>Teach Me Everything — teaching anyone anything, guardrailed.</span>
+    <span class="sp"></span>
+    <a href="../">lab4t projects</a>
+    <a href="../macaddy/">Macaddy</a>
+    <a href="../keelog/">Keelog</a>
+  </div>
+</footer>
+
+</body>
+</html>
