@@ -7,6 +7,8 @@ import { listModels } from "../core/models";
 import { runTurn, type ToolStatus } from "../core/tools";
 import type { Curriculum, Msg, Session } from "../core/types";
 import { mergeCurricula, newSession, sessions as sessionStore } from "../core/storage";
+import { bestSessionTitle, titleFromPrompt } from "../core/title";
+import { curriculumProgress } from "../core/progress";
 import { setTraceCtx } from "../core/trace";
 import { isTauri, tauriToolInvoke, tauriTraceDir, tauriTraceReveal } from "./tauri";
 import {
@@ -94,9 +96,9 @@ export default function App() {
         return;
       }
       setError("");
-      let s = sessionRef.current ?? newSession(text.slice(0, 46) || "New lesson");
+      let s = sessionRef.current ?? newSession(titleFromPrompt(text));
       if (!sessionRef.current) {
-        s.title = text.replace(/\s+/g, " ").slice(0, 46);
+        s.title = titleFromPrompt(text);
         setSession(s);
         sessionRef.current = s;
       }
@@ -394,20 +396,30 @@ export default function App() {
                 ✨ Learn something new…
               </button>
               <div className="nav-sep" />
-              {list.slice(0, 10).map((s, i) => (
-                <button
-                  key={s.id}
-                  className={`nav-item${session?.id === s.id ? " active" : ""}`}
-                  onClick={() => {
-                    selectSession(s.id);
-                    setNavOpen(false);
-                  }}
-                  title={s.title}
-                >
-                  <span className="nav-item-title">{i + 1}. {s.title}</span>
-                  <span className="nav-item-meta">{new Date(s.updatedAt).toLocaleDateString()}</span>
-                </button>
-              ))}
+              {list.slice(0, 10).map((s, i) => {
+                const prog = curriculumProgress(s);
+                return (
+                  <button
+                    key={s.id}
+                    className={`nav-item${session?.id === s.id ? " active" : ""}`}
+                    onClick={() => {
+                      selectSession(s.id);
+                      setNavOpen(false);
+                    }}
+                    title={bestSessionTitle(s)}
+                  >
+                    <span className="nav-item-main">
+                      <span className="nav-item-title">
+                        {i + 1}. {bestSessionTitle(s)}
+                      </span>
+                      {prog && <SessionProgress prog={prog} />}
+                    </span>
+                    <span className="nav-item-meta">
+                      {new Date(s.updatedAt).toLocaleDateString()}
+                    </span>
+                  </button>
+                );
+              })}
               {!list.length && <div className="nav-empty">No lessons yet — start one.</div>}
               {list.length > 10 && (
                 <>
@@ -659,31 +671,36 @@ export default function App() {
               <button className="modal-x" onClick={() => setAllSessionsOpen(false)}>✕</button>
             </div>
             <div className="modal-list">
-              {list.map((s) => (
-                <div
-                  key={s.id}
-                  className={`session-item${session?.id === s.id ? " active" : ""}`}
-                  onClick={() => {
-                    selectSession(s.id);
-                    setAllSessionsOpen(false);
-                  }}
-                >
-                  <div className="session-title">{s.title}</div>
-                  <div className="session-meta">
-                    {new Date(s.updatedAt).toLocaleString()} · {s.msgs.length} msgs
-                  </div>
-                  <button
-                    className="session-del"
-                    title="Delete session"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      deleteSession(s.id);
+              {list.map((s) => {
+                const prog = curriculumProgress(s);
+                return (
+                  <div
+                    key={s.id}
+                    className={`session-item${session?.id === s.id ? " active" : ""}`}
+                    onClick={() => {
+                      selectSession(s.id);
+                      setAllSessionsOpen(false);
                     }}
                   >
-                    ✕
-                  </button>
-                </div>
-              ))}
+                    <div className="session-title">{bestSessionTitle(s)}</div>
+                    <div className="session-meta">
+                      {new Date(s.updatedAt).toLocaleString()}
+                      {prog ? ` · ${prog.done}/${prog.total} steps` : ""}
+                    </div>
+                    {prog && <SessionProgress prog={prog} wide />}
+                    <button
+                      className="session-del"
+                      title="Delete session"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteSession(s.id);
+                      }}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                );
+              })}
               {!list.length && <div className="empty-note">Nothing yet.</div>}
             </div>
           </div>
@@ -748,6 +765,31 @@ export function deriveVisuals(msgs: Msg[]): VisualEntry[] {
 }
 
 const clampN = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * Curriculum-completion bar for a session-list row (nav menu + all-sessions
+ * modal). `wide` renders the roomier modal variant. Pure presentation: all
+ * numbers come from curriculumProgress().
+ */
+function SessionProgress({
+  prog,
+  wide = false,
+}: {
+  prog: { done: number; total: number; pct: number };
+  wide?: boolean;
+}) {
+  return (
+    <span
+      className={`sess-prog${wide ? " wide" : ""}`}
+      title={`Curriculum: ${prog.done} of ${prog.total} steps done (${prog.pct}%)`}
+    >
+      <span className="sess-prog-track">
+        <span className="sess-prog-fill" style={{ width: `${prog.pct}%` }} />
+      </span>
+      <span className="sess-prog-pct">{prog.pct}%</span>
+    </span>
+  );
+}
 
 function loadLayout(): { sw: number; rw: number } {
   try {

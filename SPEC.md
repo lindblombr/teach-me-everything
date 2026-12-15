@@ -46,7 +46,7 @@ submission-ready artifact (rule 5), accounts/cloud sync.
 | TME-3 | MUST | Tools: web_search/fetch_page with native Rust commands on desktop (no CORS, no sidecar, no API key) and Vite middleware in browser dev; tool chips in the transcript show what was consulted; results carry through history for replay. |
 | TME-4 | MUST | Widgets: generation sizing contract (autofit content height, no false scroll locks), dedicated Interactive Visuals pane with gallery + resizers, acceptance harness (mount, poke every control, measure response, auto-repair), widget:// scheme transport in packaged WKWebView. |
 | TME-5 | MUST | Curriculum: machine-readable curriculum blocks; checks; confusion protocol triggering side-curricula; terminology pane with hover-to-define (hold ≥3s, context-scoped, level-matched, session-stamped). |
-| TME-6 | MUST | Sessions: session-enabled chat with history compression; JSONL trace tape (model I/O + widget lifecycle, redacted, batched, 100 MiB day rotation). |
+| TME-6 | MUST | Sessions: session-enabled chat with history compression; JSONL trace tape (model I/O + widget lifecycle, redacted, batched, 100 MiB day rotation). Session list rows carry a description title (latest curriculum title, else filler-cleaned first prompt) and a done/total progress bar + pct for the current curriculum's main-path steps; remediation side-paths excluded from the counts. |
 | TME-7 | SHOULD | Platforms: macOS desktop (signed .app/.dmg from source) + browser dev build; Linux install path verified on real hardware (installer script, deb/rpm). |
 
 ## 4. Hard constraints (fleet-level)
