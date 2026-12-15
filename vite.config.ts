@@ -1,5 +1,7 @@
 import { defineConfig, type Plugin, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
+import { lookup } from "node:dns/promises";
+import { checkTargetUrl, blockedIpString, isIpLiteral } from "./src/core/netguard.ts";
 
 /**
  * Dev-server API used by the agent harness tools (web_search, fetch_page).
@@ -115,6 +117,82 @@ async function webSearch(q: string) {
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
+// ─── guarded fetch (SSRF) ───────────────────────────────────────────────────
+// Mirrors the native Rust guard (src-tauri/src/lib.rs guarded_fetch) for the
+// dev server: scheme + hostname + IP-literal gate (checkTargetUrl), fail-closed
+// DNS validation of every resolved address, MANUAL redirect following with the
+// full gate re-applied per hop, and a body-size cap. Honest dev-only limit:
+// unlike the native path (address pinning via resolve_to_addrs), undici here
+// re-resolves at connect time, leaving a narrow DNS-rebinding window; the
+// shipped native shell has no such window. See docs/security/web-search-hardening.md.
+
+const MAX_FETCH_BYTES = 2 * 1024 * 1024;
+const MAX_REDIRECTS = 6;
+const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
+
+async function resolvePublicAddrs(host: string): Promise<void> {
+  const bare = host.replace(/^\[|\]$/g, "");
+  if (isIpLiteral(bare)) return; // checkTargetUrl already validated literals
+  let addrs: { address: string }[];
+  try {
+    addrs = await lookup(bare, { all: true });
+  } catch (e) {
+    throw new Error(`blocked target: dns lookup failed for ${bare}`);
+  }
+  if (!addrs.length) throw new Error(`blocked target: ${bare} resolved to nothing`);
+  for (const a of addrs) {
+    const r = blockedIpString(a.address);
+    if (r) throw new Error(`blocked target: ${bare} resolves to internal ${a.address} (${r})`);
+  }
+}
+
+async function guardedFetch(target: string): Promise<{ url: string; title: string; text: string }> {
+  let current = target;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const chk = checkTargetUrl(current);
+    if (!chk.ok) throw new Error(chk.reason);
+    const url = chk.url;
+    await resolvePublicAddrs(url.hostname);
+    const r = await fetch(url, {
+      headers: { "User-Agent": UA },
+      redirect: "manual",
+      signal: AbortSignal.timeout(15000),
+    });
+    if (REDIRECT_STATUS.has(r.status)) {
+      const loc = r.headers.get("location");
+      if (!loc) throw new Error(`redirect with no location (${r.status})`);
+      current = new URL(loc, url).href; // relative hops resolve; gate re-runs next loop
+      continue;
+    }
+    const ct = r.headers.get("content-type") ?? "";
+    if (!/html|text|xml|json/i.test(ct)) {
+      throw new Error(`unsupported content-type: ${ct}`);
+    }
+    // Read with a cap: stop pulling bytes past MAX_FETCH_BYTES (the extracted
+    // text is truncated to 8000 chars anyway; the cap protects the process).
+    let body = "";
+    if (r.body) {
+      const reader = r.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        total += value.byteLength;
+        if (total > MAX_FETCH_BYTES) {
+          await reader.cancel();
+          break;
+        }
+      }
+      const buf = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+      body = buf.toString("utf8").slice(0, MAX_FETCH_BYTES);
+    }
+    return { url: url.href, ...extractText(body) };
+  }
+  throw new Error(`too many redirects (>${MAX_REDIRECTS})`);
+}
+
 function extractText(html: string): { title: string; text: string } {
   const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1]?.trim() ?? "";
   const clean = html
@@ -151,17 +229,14 @@ function tmeDevApi(): Plugin {
       try {
         const u = new URL(req.url ?? "", "http://local");
         const target = u.searchParams.get("url");
-        if (!target || !/^https?:\/\//i.test(target)) return json(res, 400, { error: "bad url" });
-        const r = await fetch(target, {
-          headers: { "User-Agent": UA },
-          redirect: "follow",
-          signal: AbortSignal.timeout(15000),
-        });
-        const ct = r.headers.get("content-type") ?? "";
-        if (!/html|text|xml|json/i.test(ct)) return json(res, 415, { error: `unsupported content-type: ${ct}` });
-        json(res, 200, { url: target, ...extractText(await r.text()) });
+        if (!target) return json(res, 400, { error: "missing url" });
+        const page = await guardedFetch(target);
+        json(res, 200, page);
       } catch (e) {
-        json(res, 502, { error: e instanceof Error ? e.message : String(e) });
+        const msg = e instanceof Error ? e.message : String(e);
+        // SSRF blocks are a 403 (the target was refused on purpose), not a
+        // 502 upstream failure — the difference shows up in dev logs.
+        json(res, msg.startsWith("blocked target") ? 403 : 502, { error: msg });
       }
     });
 

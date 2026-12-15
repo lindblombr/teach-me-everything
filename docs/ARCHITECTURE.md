@@ -141,6 +141,10 @@ required). **Tauri desktop: replaced by native Rust commands** (`web_search`, `f
 behind the `ToolEndpoints.invoke` bridge — core never imports Tauri; the shell injects the
 implementation (`src/app/tauri.ts`). Expo: same bridge shape with a JS-side implementation.
 
+Both fetch paths are SSRF-guarded (scheme/name/IP-range gate, per-redirect-hop revalidation,
+2 MiB body cap; native pins validated addresses) and all successful web-tool results enter
+history inside nonce-tagged untrusted blocks — see `docs/security/web-search-hardening.md`.
+
 ## Cross-platform plan
 
 1. **Tauri desktop — DONE.** Wraps `src/app` unchanged; Keychain via keyring crate,
