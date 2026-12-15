@@ -239,6 +239,9 @@
         <strong>Grounded by default.</strong> The <span class="mono">web_search</span> and
         <span class="mono">fetch_page</span> tools run in-loop — the desktop app uses native
         Rust commands (DuckDuckGo Lite → Wikipedia driver chain), no API key, no sidecar.
+        Everything they return is treated as untrusted data: wrapped in labelled blocks the
+        model is taught to never obey, fetches are SSRF-guarded against internal targets,
+        and instruction-like page content is audited to a local trace tape.
       </div>
     </div>
   </section>
