@@ -81,6 +81,8 @@
   .hero-shot{background:var(--card);border:1px solid var(--line-soft);border-radius:var(--radius);padding:14px;box-shadow:0 24px 60px rgba(0,0,0,.4)}
   .hero-shot img{border-radius:10px;width:100%}
   .hero-shot .cap{font-family:var(--font-mono);font-size:.74rem;color:var(--ink-faint);padding:10px 6px 2px;text-align:center}
+  .shots-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:20px;align-items:start}
+  .shots-col{display:flex;flex-direction:column;gap:20px}
 
   section{padding:84px 0}
   .sec-head{max-width:42rem;margin-bottom:44px}
@@ -134,6 +136,7 @@
     .hero-grid{grid-template-columns:1fr;padding:64px 0 72px}
     .grid-3,.flow{grid-template-columns:1fr}
     .grid-2{grid-template-columns:1fr}
+    .shots-grid{grid-template-columns:1fr}
     .nav-links{display:none}
   }
 </style>
@@ -150,6 +153,7 @@
       <div class="nav-links">
         <a href="#rules">The rules</a>
         <a href="#how">How a lesson works</a>
+        <a href="#sessions">Real sessions</a>
         <a href="#models">Bring your model</a>
         <a href="#quickstart">Quickstart</a>
       </div>
@@ -181,8 +185,8 @@
           </div>
         </div>
         <div class="hero-shot">
-          <img src="assets/tme-lesson.png" alt="A Teach Me Everything lesson in progress: chat with an interactive widget">
-          <div class="cap">a live lesson — chat, curriculum panel, and a sandboxed interactive widget</div>
+          <img src="assets/tme-hero.webp" alt="A real Teach Me Everything lesson: a history curriculum roadmap, tutoring chat with source chips, and an interactive slider widget with data charts">
+          <div class="cap">a real session — curriculum, grounded chat, and a widget you manipulate</div>
         </div>
       </div>
     </div>
@@ -239,6 +243,35 @@
         <strong>Grounded by default.</strong> The <span class="mono">web_search</span> and
         <span class="mono">fetch_page</span> tools run in-loop — the desktop app uses native
         Rust commands (DuckDuckGo Lite → Wikipedia driver chain), no API key, no sidecar.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ REAL SESSIONS ============ -->
+  <section id="sessions">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="kicker">Real sessions</div>
+        <h2>No mock-ups. Real lessons, real sessions.</h2>
+        <p>Nothing staged: genuine captures from real sessions — engine diagnosis, exam
+        prep, history, mathematics. The session titles, progress bars, and source chips
+        are the product, not props.</p>
+      </div>
+      <div class="shots-grid">
+        <div class="hero-shot">
+          <img src="assets/tme-sessions.webp" alt="The app's session menu: each session titled by its lesson, with a curriculum progress bar and completion percentage">
+          <div class="cap">every session titled by what it teaches — with live curriculum progress</div>
+        </div>
+        <div class="shots-col">
+          <div class="hero-shot">
+            <img src="assets/tme-grounded.webp" alt="A contractor-exam lesson: the tutor's answer shows chips for the web search it ran and the source page it read">
+            <div class="cap">answers grounded in sources the tutor actually read</div>
+          </div>
+          <div class="hero-shot">
+            <img src="assets/tme-socratic.webp" alt="A linear-algebra lesson: the tutor points out an inconsistent determinant and asks the learner to find the error">
+            <div class="cap">it never hands you the answer — it caught the mismatch and asked for your move</div>
+          </div>
+        </div>
       </div>
     </div>
   </section>
