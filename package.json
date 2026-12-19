@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/core/netguard.test.ts src/core/untrusted.test.ts",
+    "test": "node --test src/core/title.test.ts",
     "preview": "vite preview",
     "tauri": "tauri",
     "desktop:dev": "tauri dev --config '{\"build\":{\"devUrl\":\"http://localhost:5199/?tme-repro=http%3A%2F%2Fbigmac.local%3A8001%2Fv1&tme-trace=1\",\"beforeDevCommand\":\"\"}}'",

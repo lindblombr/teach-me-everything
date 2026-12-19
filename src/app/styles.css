@@ -66,8 +66,24 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .nav-item:hover { background: rgba(255,255,255,.06); }
 .nav-item.active { color: var(--accent); }
+.nav-item-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .nav-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-item-meta { flex: none; font-size: 11px; color: var(--fg-dim); }
+/* ── session progress bars (nav menu + all-sessions modal) ── */
+.sess-prog { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sess-prog-track {
+  flex: 1; min-width: 30px; height: 4px; border-radius: 2px;
+  background: rgba(255,255,255,.09); overflow: hidden;
+}
+.sess-prog-fill {
+  display: block; height: 100%; border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width .3s ease;
+}
+.sess-prog-pct { flex: none; font-size: 10.5px; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
+.sess-prog.wide .sess-prog-track { height: 6px; }
+.sess-prog.wide { margin-top: 5px; }
+.sess-prog.wide .sess-prog-pct { font-size: 11px; color: var(--fg); }
 .nav-sep { height: 1px; background: var(--border); margin: 5px 8px; }
 .nav-empty { padding: 8px 10px; color: var(--fg-dim); font-size: 12.5px; }
 /* ── all-sessions modal ───────────────────────────────────────────────── */
