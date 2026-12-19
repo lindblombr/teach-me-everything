@@ -2,10 +2,160 @@ use base64::Engine;
 use regex::Regex;
 use serde::Deserialize;
 use serde::Serialize;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::time::Duration;
 use tauri::Manager;
 
 const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+
+// ─── SSRF guard (fetch_page) ───────────────────────────────────────────────
+// The fetch URL is model-chosen, so poisoned search results or pages could
+// steer it at internal targets: localhost dev servers, the cloud-metadata
+// address 169.254.169.254, the LAN, or the k8s control plane on bridge100.
+// Enforcement is deterministic and lives in code, not in the prompt:
+//   1. scheme must be http/https (checked by callers + here),
+//   2. the host is resolved and EVERY returned address must be public —
+//      fail-closed on any internal address, empty results, or DNS errors,
+//   3. the validated addresses are PINNED into the request via
+//      ClientBuilder::resolve, so a rebinding DNS server cannot swap in an
+//      internal IP between check and connect,
+//   4. redirects are followed manually (Policy::none) and every hop passes
+//      steps 1–3 again, capped at MAX_REDIRECTS,
+//   5. response bodies are capped at MAX_FETCH_BYTES.
+// Honest limits: exotic IPv6 transition encodings (Teredo/ISATAP) are not
+// decoded; see docs/security/web-search-hardening.md.
+
+pub const MAX_FETCH_BYTES: usize = 2 * 1024 * 1024; // 2 MiB body cap
+pub const MAX_REDIRECTS: usize = 6;
+
+/// True when an IPv4 address must never be fetched: "this" network, RFC1918,
+/// loopback, link-local (incl. cloud metadata 169.254.169.254), CGNAT
+/// 100.64/10, benchmarking 198.18/15, documentation TEST-NETs, multicast and
+/// reserved space.
+pub fn ipv4_is_blocked(o: [u8; 4]) -> bool {
+    match o {
+        [0, _, _, _] => true,                            // 0.0.0.0/8
+        [10, _, _, _] => true,                           // 10/8
+        [100, b, _, _] if (64..=127).contains(&b) => true, // 100.64/10 CGNAT
+        [127, _, _, _] => true,                          // loopback
+        [169, 254, _, _] => true,                        // link-local + metadata
+        [172, b, _, _] if (16..=31).contains(&b) => true, // 172.16/12
+        [192, 0, 0, _] => true,                          // IETF protocol assignments
+        [192, 0, 2, _] => true,                          // TEST-NET-1
+        [192, 168, _, _] => true,                        // 192.168/16
+        [198, 18 | 19, _, _] => true,                    // 198.18/15 benchmarking
+        [198, 51, 100, _] => true,                       // TEST-NET-2
+        [203, 0, 113, _] => true,                        // TEST-NET-3
+        [224..=255, ..] => true,                         // multicast + reserved
+        _ => false,
+    }
+}
+
+/// True when an IPv6 address must never be fetched: ::, ::1, unique-local
+/// fc00::/7, link-local fe80::/10, multicast ff00::/8, and the IPv4-embedding
+/// transition forms (IPv4-mapped, IPv4-compatible, well-known NAT64, 6to4),
+/// which are decoded and checked as IPv4.
+pub fn ipv6_is_blocked(v: std::net::Ipv6Addr) -> bool {
+    let s = v.segments();
+    if let Some(v4) = v.to_ipv4_mapped() {
+        return ipv4_is_blocked(v4.octets());
+    }
+    // IPv4-compatible ::a.b.c.d (deprecated, but resolvers still hand them
+    // out): the embedded IPv4 is the low 32 bits, segments 6–7. This also
+    // covers :: (unspecified → 0.0.0.0) and ::1 (loopback → 127.0.0.1).
+    if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
+        return ipv4_is_blocked([
+            (s[6] >> 8) as u8,
+            (s[6] & 0xff) as u8,
+            (s[7] >> 8) as u8,
+            (s[7] & 0xff) as u8,
+        ]);
+    }
+    // Well-known NAT64 64:ff9b::/96 embeds IPv4 in the low 32 bits
+    if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
+        let hi = s[6];
+        let lo = s[7];
+        return ipv4_is_blocked([
+            (hi >> 8) as u8,
+            (hi & 0xff) as u8,
+            (lo >> 8) as u8,
+            (lo & 0xff) as u8,
+        ]);
+    }
+    // 6to4 2002::/16 embeds the public IPv4 in segments 1–2
+    if s[0] == 0x2002 {
+        let hi = s[1];
+        let lo = s[2];
+        return ipv4_is_blocked([
+            (hi >> 8) as u8,
+            (hi & 0xff) as u8,
+            (lo >> 8) as u8,
+            (lo & 0xff) as u8,
+        ]);
+    }
+    v.is_loopback()
+        || v.is_unspecified()
+        || v.is_multicast()
+        || (s[0] & 0xfe00) == 0xfc00 // unique-local fc00::/7
+        || (s[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
+        || (s[0] & 0xffc0) == 0xfec0 // deprecated site-local fec0::/10
+}
+
+pub fn ip_is_blocked(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => ipv4_is_blocked(v.octets()),
+        IpAddr::V6(v) => ipv6_is_blocked(v),
+    }
+}
+
+/// True for hostnames that are internal by name even before DNS: localhost
+/// and its variants, plus mDNS/.local and the RFC 8375 home-network name.
+pub fn hostname_is_blocked(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_lowercase();
+    h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h == "broadcasthost"
+        || h.ends_with(".home.arpa")
+}
+
+/// Resolve `host:port` (IP literal or name) and refuse unless EVERY returned
+/// address is public. Fail-closed: DNS errors and empty answers are blocks.
+/// The addresses are returned so the caller can pin them into the request.
+pub async fn resolve_public(host: &str, port: u16) -> Result<Vec<IpAddr>, String> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return if ip_is_blocked(ip) {
+            Err(format!("blocked target: {host} is internal"))
+        } else {
+            Ok(vec![ip])
+        };
+    }
+    if hostname_is_blocked(host) {
+        return Err(format!("blocked target: {host} is internal"));
+    }
+    let h = host.to_string();
+    // tauri's async runtime lazily self-initializes, so this works in tests
+    // and inside the app without tokio as a direct dependency.
+    let addrs = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<IpAddr>, String> {
+        (h.as_str(), port)
+            .to_socket_addrs()
+            .map(|it| it.map(|sa| sa.ip()).collect())
+            .map_err(|e| format!("dns lookup failed: {e}"))
+    })
+    .await
+    .map_err(|e| format!("dns task failed: {e}"))??;
+    if addrs.is_empty() {
+        return Err(format!("blocked target: {host} resolved to nothing"));
+    }
+    for a in &addrs {
+        if ip_is_blocked(*a) {
+            return Err(format!(
+                "blocked target: {host} resolves to internal {a}"
+            ));
+        }
+    }
+    Ok(addrs)
+}
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
@@ -322,29 +472,91 @@ fn extract_text(html: &str) -> (String, String) {
     (title, text.chars().take(8000).collect())
 }
 
+/// Fetch one URL with the SSRF guard applied at every step: scheme check,
+/// DNS resolve + public-IP validation + address pinning, manual redirect
+/// hops (each re-validated), and a hard body-size cap. Redirects are NOT
+/// delegated to reqwest's policy — a hop must pass the same gate as the
+/// first request, or a 301 from a public page could smuggle the fetcher
+/// inward.
+async fn guarded_fetch(url_str: &str) -> Result<(String, String, String), String> {
+    let mut url = reqwest::Url::parse(url_str).map_err(|_| "bad url".to_string())?;
+    for _hop in 0..=MAX_REDIRECTS {
+        if url.scheme() != "http" && url.scheme() != "https" {
+            return Err("bad url: scheme not http(s)".into());
+        }
+        let host = url.host_str().ok_or("bad url: no host")?.to_string();
+        let port = url.port_or_known_default().ok_or("bad url: no port")?;
+        let addrs = resolve_public(&host, port).await?;
+        // Pin the validated addresses so DNS cannot rebind between check
+        // and connect. Ports in the URL always win (reqwest documents this).
+        let sock_addrs: Vec<std::net::SocketAddr> = addrs
+            .into_iter()
+            .map(|ip| std::net::SocketAddr::new(ip, port))
+            .collect();
+        let client = reqwest::Client::builder()
+            .user_agent(UA)
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(&host, &sock_addrs)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let resp = client
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(|e| format!("fetch failed: {e}"))?;
+        let status = resp.status();
+        if status.is_redirection() {
+            let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) else {
+                return Err(format!("redirect with no location ({status})"));
+            };
+            let next = url
+                .join(loc)
+                .map_err(|_| format!("bad redirect target: {loc}"))?;
+            url = next;
+            continue;
+        }
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_lowercase();
+        if !(ct.contains("html") || ct.contains("text") || ct.contains("xml") || ct.contains("json"))
+        {
+            return Err(format!("unsupported content-type: {ct}"));
+        }
+        // Cap the body: `Response::chunk()` (no stream feature needed) lets
+        // us stop reading at MAX_FETCH_BYTES instead of pulling a
+        // multi-gigabyte "text" response into memory. The extracted text is
+        // truncated to 8000 chars anyway; the cap protects the process.
+        let mut resp = resp;
+        let mut body: Vec<u8> = Vec::new();
+        let mut capped = false;
+        while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+            body.extend_from_slice(&chunk);
+            if body.len() > MAX_FETCH_BYTES {
+                body.truncate(MAX_FETCH_BYTES);
+                capped = true;
+                break;
+            }
+        }
+        let _ = capped; // truncation is silent; extract_text caps at 8000 chars regardless
+        let body_str = String::from_utf8_lossy(&body).to_string();
+        let (title, text) = extract_text(&body_str);
+        return Ok((url.to_string(), title, text));
+    }
+    Err(format!("too many redirects (>{MAX_REDIRECTS})"))
+}
+
 #[tauri::command]
 async fn fetch_page(url: String) -> Result<FetchedPage, String> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("bad url".into());
-    }
-    let resp = client()
-        .map_err(|e| e.to_string())?
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("fetch failed: {e}"))?;
-    let ct = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_lowercase();
-    if !(ct.contains("html") || ct.contains("text") || ct.contains("xml") || ct.contains("json")) {
-        return Err(format!("unsupported content-type: {ct}"));
-    }
-    let body = resp.text().await.map_err(|e| e.to_string())?;
-    let (title, text) = extract_text(&body);
-    Ok(FetchedPage { url, title, text })
+    let (final_url, title, text) = guarded_fetch(&url).await?;
+    Ok(FetchedPage {
+        url: final_url,
+        title,
+        text,
+    })
 }
 
 // ─── Encrypted secrets vault ───────────────────────────────────────────────

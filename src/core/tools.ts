@@ -4,6 +4,13 @@
 
 import { streamChat, type StreamHandlers } from "./providers";
 import type { Msg, ModelConfig, ToolCall, ToolDef } from "./types";
+import { traceUI } from "./trace";
+import {
+  auditInjection,
+  isAppMessage,
+  truncatePreservingWrapper,
+  wrapWebContent,
+} from "./untrusted";
 
 export const TOOL_DEFS: ToolDef[] = [
   {
@@ -113,7 +120,10 @@ export function compressForWire(history: Msg[]): Msg[] {
         return { type: "text" as const, text };
       }
       if (p.type === "tool_result" && mi !== lastToolResultIdx && p.text.length > TOOL_RESULT_KEEP)
-        return { ...p, text: p.text.slice(0, TOOL_RESULT_KEEP) + "…[truncated]" };
+        // Wrapper-aware truncation: the BEGIN/END untrusted markers (with
+        // their nonce) survive compression, so the boundary the model is
+        // told to respect never gets cut in half by the wire budget.
+        return { ...p, text: truncatePreservingWrapper(p.text, TOOL_RESULT_KEEP) };
       return p;
     }),
   }));
@@ -191,6 +201,53 @@ export async function runTurn(opts: TurnOptions): Promise<TurnOutcome> {
 }
 
 export async function executeTool(
+  tc: ToolCall,
+  ep: ToolEndpoints,
+  onStatus?: (s: ToolStatus) => void
+): Promise<string> {
+  const raw = await runToolRaw(tc, ep, onStatus);
+  return finalizeWebResult(tc, raw);
+}
+
+/**
+ * Single ingestion chokepoint for web-tool output (issue #1): every
+ * successful web_search/fetch_page result is wrapped in nonce-tagged
+ * untrusted blocks with a provenance line, and instruction-like content is
+ * audited to the trace tape. App-generated strings (ERROR: …, "No results
+ * found.") pass through untouched — they are not web content.
+ */
+function finalizeWebResult(tc: ToolCall, raw: string): string {
+  if (tc.name !== "web_search" && tc.name !== "fetch_page") return raw;
+  if (isAppMessage(raw)) return raw;
+  let args: Record<string, unknown> = {};
+  try {
+    args = JSON.parse(tc.argsJson || "{}");
+  } catch {
+    /* provenance falls back to the tool name */
+  }
+  const provenance =
+    tc.name === "fetch_page"
+      ? typeof args.url === "string"
+        ? args.url
+        : "(unknown url)"
+      : typeof args.query === "string"
+        ? `query=${args.query}`
+        : "(unknown query)";
+  // Audit BEFORE wrapping: the scan looks at the raw web text. Hits go to
+  // the tape only — the wrapper + prompt guardrail are the enforcement.
+  const hits = auditInjection(raw);
+  if (hits.length) {
+    traceUI({
+      kind: "injection-audit",
+      tool: tc.name,
+      source: provenance,
+      hits,
+    });
+  }
+  return wrapWebContent(tc.name, provenance, raw);
+}
+
+async function runToolRaw(
   tc: ToolCall,
   ep: ToolEndpoints,
   onStatus?: (s: ToolStatus) => void

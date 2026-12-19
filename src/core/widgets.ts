@@ -125,3 +125,73 @@ export async function doctorWidget(
   const fixed = extractWidgetFence(reply);
   return fixed ?? null;
 }
+
+// ─── topic consistency (issue #1, gap 3) ───────────────────────────────────
+// A poisoned page that convinces the model to emit a widget is still
+// sandboxed, but the widget could carry social-engineering content aimed at
+// a minor. Cheap heuristic, per the issue: a widget built right after web
+// tools should share vocabulary with the lesson (user messages + curriculum).
+// Zero shared tokens → FLAG (trace tape + subtle UI marker). Never blocks:
+// legitimate lessons drift vocabulary too, and a false block is worse than
+// a flagged visual the owner can inspect.
+
+const TOPIC_STOPWORDS = new Set([
+  "that", "this", "with", "from", "have", "your", "into", "than", "then",
+  "they", "them", "their", "what", "when", "where", "which", "while",
+  "will", "would", "about", "after", "again", "because", "been", "being",
+  "cannot", "could", "does", "doing", "down", "each", "few", "more",
+  "most", "other", "ours", "over", "own", "same", "should", "some", "such",
+  "through", "under", "very", "were", "what", "when", "where", "who", "why",
+  "how", "all", "any", "each", "out", "you", "your", "are", "was", "were",
+  "has", "had", "his", "her", "its", "our", "the", "and", "for", "not",
+  "but", "can", "just", "like", "make", "made", "using", "use", "used",
+  "him", "she", "one", "two", "now", "new", "way", "see", "well", "also",
+  "back", "even", "want", "give", "tell", "said", "says", "next", "last",
+  "best", "better", "very", "much", "many", "most", "only", "take", "took",
+  "come", "came", "goes", "going", "look", "looks", "help", "needs", "need",
+]);
+
+/** Lowercase content words (≥3 chars, minus stopwords) — the token set. */
+export function tokenizeTopics(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.toLowerCase().matchAll(/[a-z][a-z0-9'-]{2,}/g)) {
+    if (!TOPIC_STOPWORDS.has(m[0])) out.add(m[0]);
+  }
+  return out;
+}
+
+/** Visible text of a widget document: script/style/noscript bodies and tags removed. */
+export function widgetVisibleText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<[^>]+>/g, " ");
+}
+
+export type TopicCheck = {
+  /** true = keep (shared vocabulary, or nothing to judge against) */
+  ok: boolean;
+  /** tokens shared between widget text and lesson topic */
+  shared: number;
+  /** judgeable tokens in the widget's visible text */
+  widgetTokens: number;
+};
+
+/**
+ * Compare a widget's visible text against the lesson's topic tokens.
+ * `topicTokens` empty → nothing to judge → ok. Widget with zero judgeable
+ * tokens → ok. Otherwise ok iff at least one shared token.
+ */
+export function widgetTopicCheck(
+  widgetHtml: string,
+  topicTokens: Set<string>
+): TopicCheck {
+  const widgetTokens = tokenizeTopics(widgetVisibleText(widgetHtml));
+  if (topicTokens.size === 0 || widgetTokens.size === 0)
+    return { ok: true, shared: 0, widgetTokens: widgetTokens.size };
+  let shared = 0;
+  for (const t of widgetTokens) if (topicTokens.has(t)) shared++;
+  return { ok: shared > 0, shared, widgetTokens: widgetTokens.size };
+}
