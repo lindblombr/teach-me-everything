@@ -1,7 +1,7 @@
 # Teach Me Everything — Specification
 
-**Version:** 1.0.0
-**Date:** 2026-12-06
+**Version:** 1.1.0
+**Date:** 2026-12-14
 **Status:** Active. Implementation: Tauri v2 desktop app + browser dev build,
 v0.1 harness (bedrock-rule tutor, widgets, curriculum, checks, remediation),
 verified e2e on local models and real hardware (Fedora 44). Normative detail
@@ -55,6 +55,7 @@ submission-ready artifact (rule 5), accounts/cloud sync.
 |---|---|---|
 | TC-1 | MUST | Build from source only; no binaries distributed (GOV-8). Prerequisites: Node.js + npm, Rust toolchain (Tauri v2), `bash scripts/create-dev-identity.sh` once per machine for stable dev codesigning; real commands + expected output on the product page quickstart. |
 | TC-2 | MUST | Keys never in committed files; trace tape redacted; secrets selftest (`npm run secrets:selftest`) proves cross-build ACL behavior. |
+| TC-3 | MUST | Web tools are injection-hardened (normative spec: `docs/security/web-search-hardening.md`): fetch paths enforce an SSRF guard (scheme/name/IP-range gate, per-redirect-hop revalidation, 2 MiB body cap; native pins validated addresses); every successful web-tool result enters history inside nonce-tagged untrusted blocks that survive wire compression; instruction-like fetched content is audited to the trace tape; post-web widgets with zero lesson-vocabulary overlap are flagged (never blocked). The widget sandbox CSP is never relaxed to make flagged content work. |
 
 ## 5. Milestones
 
@@ -80,3 +81,9 @@ submission-ready artifact (rule 5), accounts/cloud sync.
 4. **Stable dev codesigning identity (2026-11-29):** ad-hoc rebuilds change
    the identity and break Keychain/permission grants; a dedicated dev identity
    keeps them stable across builds.
+5. **Web-tool hardening is deterministic-first (2026-12-14):** prompt guardrails
+   alone are model-dependent, so issue #1's gaps closed with code-enforced
+   layers — SSRF guard on both fetch paths (per-hop revalidation, address
+   pinning natively), nonce-tagged untrusted-content wrappers at the ingestion
+   chokepoint, injection auditing to the trace tape, and a flag-only widget
+   topic check. Normative spec: `docs/security/web-search-hardening.md` (TC-3).

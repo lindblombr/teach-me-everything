@@ -204,6 +204,20 @@ export default function App() {
       setPanelOpen(true);
       setVisualFlash(true);
       window.setTimeout(() => setVisualFlash(false), 1800);
+      // Issue #1 gap 3: a new visual that shares no vocabulary with the
+      // lesson goes on the tape (flag, never block) so the owner can audit
+      // whether poisoned web content steered it.
+      for (const v of visuals.slice(prev)) {
+        if (v.topicFlag) {
+          traceUI({
+            kind: "widget-topic-flag",
+            key: v.key,
+            title: v.title,
+            shared: v.topicFlag.shared,
+            widgetTokens: v.topicFlag.widgetTokens,
+          });
+        }
+      }
     } else if (!last || !visuals.some((v) => v.key === activeVisualRef.current)) {
       setActiveVisual(last ? last.key : null);
     }
@@ -212,6 +226,11 @@ export default function App() {
   // Widgets are numbered globally in the pane (select shows "n. title"); the
   // chat card must show the SAME n. Count per-message with deriveVisuals'
   // exact rule (closed, >200 chars) so card numbers and pane numbers agree.
+  const topicFlags = useMemo(() => {
+    const map: Record<string, NonNullable<VisualEntry["topicFlag"]>> = {};
+    for (const v of visuals) if (v.topicFlag) map[v.key] = v.topicFlag;
+    return map;
+  }, [visuals]);
   const widgetBases = useMemo(() => {
     const bases: number[] = [];
     let n = 0;
@@ -481,7 +500,7 @@ export default function App() {
           )}
 
           {visibleMsgs.map((m, i) => (
-            <MessageView key={i} m={m} onConfuse={() => confuse(m)} canConfuse={!streaming} onOpenVisual={openVisual} ordinalBase={widgetBases[i] ?? 0} />
+            <MessageView key={i} m={m} onConfuse={() => confuse(m)} canConfuse={!streaming} onOpenVisual={openVisual} ordinalBase={widgetBases[i] ?? 0} topicFlags={topicFlags} />
           ))}
 
           {streaming && (
@@ -558,6 +577,7 @@ export default function App() {
                 {visuals.map((v, n) => (
                   <option key={v.key} value={v.key}>
                     {n + 1}. {v.title}
+                    {v.topicFlag ? " ⚠ off-topic?" : ""}
                   </option>
                 ))}
               </select>
@@ -732,6 +752,13 @@ export type VisualEntry = {
   block: Extract<Block, { kind: "widget" }>;
   title: string;
   ts: number;
+  /**
+   * Set when a web tool was used earlier in the session and this widget's
+   * visible text shares ZERO vocabulary with the lesson topic (issue #1 gap
+   * 3). A flag for the owner, never a block — legitimate lessons drift
+   * vocabulary too.
+   */
+  topicFlag?: { shared: number; widgetTokens: number };
 };
 
 export function visualTitle(html: string, _n?: number): string {
@@ -745,20 +772,48 @@ export function visualTitle(html: string, _n?: number): string {
 
 export function deriveVisuals(msgs: Msg[]): VisualEntry[] {
   const out: VisualEntry[] = [];
+  // Topic model for the consistency check: content words from everything the
+  // learner said plus every curriculum block emitted so far. A widget built
+  // after web tools should share at least one of these tokens.
+  const topic = new Set<string>();
+  let sawWebTool = false;
   for (const m of msgs) {
+    if (m.role === "user") {
+      for (const p of m.parts) {
+        if (p.type === "text") for (const t of tokenizeTopics(p.text)) topic.add(t);
+        // tool_use turns are assistant-side; tool_result text is web data —
+        // never feed it into the topic model (that would poison the check).
+      }
+    }
+    for (const p of m.parts) {
+      if (p.type === "tool_use" && (p.name === "web_search" || p.name === "fetch_page"))
+        sawWebTool = true;
+    }
     if (m.role !== "assistant") continue;
     const text = m.parts
       .filter((p) => p.type === "text")
       .map((p) => (p as { text: string }).text)
       .join("");
     parseAssistantBlocks(text).forEach((b, i) => {
-      if (b.kind === "widget" && !b.open && b.content.length > 200)
-        out.push({
+      if (b.kind === "curriculum" && b.parsed) {
+        for (const s of b.parsed.steps) {
+          for (const t of tokenizeTopics(`${s.title} ${s.why ?? ""}`)) topic.add(t);
+        }
+        for (const t of tokenizeTopics(b.parsed.title)) topic.add(t);
+      }
+      if (b.kind === "widget" && !b.open && b.content.length > 200) {
+        const entry: VisualEntry = {
           key: `${m.meta?.ts ?? i}#${i}`,
           block: b,
           title: visualTitle(b.content, out.length + 1),
           ts: m.meta?.ts ?? 0,
-        });
+        };
+        if (sawWebTool) {
+          const chk = widgetTopicCheck(b.content, topic);
+          if (!chk.ok) entry.topicFlag = { shared: chk.shared, widgetTokens: chk.widgetTokens };
+        }
+        out.push(entry);
+      }
     });
   }
   return out;
@@ -821,12 +876,14 @@ function MessageView({
   canConfuse,
   onOpenVisual,
   ordinalBase = 0,
+  topicFlags = {},
 }: {
   m: Msg;
   onConfuse: () => void;
   canConfuse: boolean;
   onOpenVisual?: (key: string) => void;
   ordinalBase?: number;
+  topicFlags?: Record<string, { shared: number; widgetTokens: number }>;
 }) {
   if (m.role === "user") {
     const isTool = (m.parts ?? []).every((p) => p.type === "tool_result");
@@ -854,13 +911,13 @@ function MessageView({
       {tools.length > 0 && (
         <div className="tool-chips">
           {tools.map((t) => (
-            <span key={t.id} className="tool-chip">
-              {t.name === "web_search" ? "🔎 searched the web" : "📄 read a page"}
+            <span key={t.id} className="tool-chip" title={toolChipTitle(t)}>
+              {toolChipLabel(t)}
             </span>
           ))}
         </div>
       )}
-      <MessageContent text={text} traceId={String(m.meta?.ts ?? 0)} onOpenVisual={onOpenVisual} ordinalBase={ordinalBase} />
+      <MessageContent text={text} traceId={String(m.meta?.ts ?? 0)} onOpenVisual={onOpenVisual} ordinalBase={ordinalBase} topicFlags={topicFlags} />
       {text.trim().length > 40 && (
         <button className="confuse-btn" onClick={onConfuse} disabled={!canConfuse} title="Flag confusion — the tutor will diagnose the gap and build a side-curriculum">
           🤔 I'm confused
@@ -875,11 +932,13 @@ function MessageContent({
   traceId = "stream",
   onOpenVisual,
   ordinalBase = 0,
+  topicFlags = {},
 }: {
   text: string;
   traceId?: string;
   onOpenVisual?: (key: string) => void;
   ordinalBase?: number;
+  topicFlags?: Record<string, { shared: number; widgetTokens: number }>;
 }) {
   const blocks = useMemo(() => parseAssistantBlocks(text), [text]);
   let widgetSeen = 0;
@@ -911,6 +970,11 @@ function MessageContent({
           return (
             <button key={i} className="visual-card" onClick={() => onOpenVisual?.(key)}>
               🎛 <strong>Visual {ord}:</strong> {title}
+              {topicFlags[`${traceId}#${i}`] ? (
+                <span className="visual-flag" title={topicFlagTitle(topicFlags[`${traceId}#${i}`])}>
+                  ⚠ off-topic?
+                </span>
+              ) : null}
               <span className="visual-card-go">Open →</span>
             </button>
           );

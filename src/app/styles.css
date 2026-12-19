@@ -338,6 +338,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .visual-card:hover { border-style: solid; background: rgba(89,208,200,.1); }
 .visual-card-go { margin-left: auto; font-size: 12px; color: var(--accent-2); }
 .visual-card.building { cursor: default; color: var(--fg-dim); border-style: solid; }
+/* Topic-consistency flag (issue #1 gap 3): subtle, informational, never blocking */
+.visual-flag {
+  font-size: 11.5px; color: #d9a441; border: 1px solid rgba(217,164,65,.45);
+  border-radius: 999px; padding: 1px 8px; cursor: help; white-space: nowrap;
+}
 
 /* ── hover gloss tooltip ── */
 /* Dwell highlight: appears 200 ms after the pointer parks; the fill sweeps
